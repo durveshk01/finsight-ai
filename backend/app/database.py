@@ -143,7 +143,7 @@ def migrate_database() -> None:
     from alembic.config import Config
 
     backend_root = Path(__file__).resolve().parents[1]
-    database_url = os.getenv("DATABASE_URL", DATABASE_URL)
+    database_url = os.getenv("DATABASE_URL_UNPOOLED") or os.getenv("DATABASE_URL", DATABASE_URL)
     engine_url = database_url_for_schema(database_url)
     config = Config(str(backend_root / "alembic.ini"))
     config.set_main_option("script_location", str(backend_root / "migrations").replace("%", "%%"))

@@ -31,6 +31,20 @@ def test_database_schema_uses_a_validated_postgres_search_path(monkeypatch):
         raise AssertionError("Unsafe schema identifier was accepted")
 
 
+def test_migrations_use_the_direct_connection_when_a_pooler_is_configured(tmp_path, monkeypatch):
+    pooled_path = tmp_path / "pooled.db"
+    direct_url = f"sqlite:///{(tmp_path / 'direct.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{pooled_path.as_posix()}")
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", direct_url)
+    migrate_database()
+    assert not pooled_path.exists()
+    direct = create_engine(direct_url)
+    try:
+        assert inspect(direct).has_table("revoked_sessions")
+    finally:
+        direct.dispose()
+
+
 def test_application_migrates_a_fresh_database_and_is_idempotent(tmp_path, monkeypatch):
     db_path = (tmp_path / "fresh.db").as_posix()
     database_url = f"sqlite:///{db_path}"

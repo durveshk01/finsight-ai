@@ -4,7 +4,7 @@
 
 FinSight is a cash-basis financial workspace for a business. Record income, expenses, transfers and invoices, reconcile a bank statement, explore trends, and project cash against a minimum reserve. The web client and the offline-first Android client share a tenant-scoped FastAPI service.
 
-**Release status, 8 December 2026.** The candidate has local build, browser, financial-service and mobile test evidence. Publication, production infrastructure and authenticated live verification are outstanding. [Release verification](docs/release-verification.md)
+See the release record for tested versions, deployment status and the latest production checks. [Release verification](docs/release-verification.md)
 
 ## Features
 
@@ -64,7 +64,7 @@ From `mobile/`, run `npm ci` and `npm start` for Expo development or `npm run bu
 
 ## Run checks
 
-From the repository root, run `npm run lint`, `npm run typecheck`, `npm run test:ui` and `npm run build`. This Windows environment used `npm run build -- --webpack`. Set the browser-visible API address before a production build.
+From the repository root, run `npm run lint`, `npm run typecheck`, `npm run test:ui` and `npm run build`. Set the browser-visible API address before a production build.
 
 From `backend/`, target a disposable database. Run `python -m alembic upgrade head`, `python -m alembic check` and `python -m pytest -q`. From `mobile/`, run `npx expo install --check`, `npm run typecheck`, `npm test` and `npm run test:build-tools`.
 
@@ -73,7 +73,7 @@ For browser integration, start the disposable Compose stack. Install Python Play
 ```sh
 python -m pip install playwright
 python -m playwright install chromium
-python tests/browser_journey.py --restart-api
+python tests/browser_journey.py --restart-api --worker
 ```
 
 CI includes npm audits, pip-audit, a PostgreSQL schema check and a backup/restore check. Android emulator jobs use the APK built by the same CI run. [Release evidence and open gates](docs/release-verification.md)

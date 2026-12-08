@@ -13,6 +13,7 @@ The web client is a Next.js application at the repository root. The API needs a 
 | `APP_ENV` | API | Set to `production` for a hosted workspace. Render also enables production checks. |
 | `DATABASE_URL` | API and worker | Supply an explicit PostgreSQL DSN and the provider's TLS options. `postgres://` and `postgresql://` select psycopg 3. Compose builds its internal DSN from the three `POSTGRES_*` variables. |
 | `DATABASE_SCHEMA` | API and worker | Optional lowercase PostgreSQL namespace, such as `finsight`. Configure the same value on both. The API migration role must be able to create or migrate the selected namespace. |
+| `DATABASE_URL_UNPOOLED` | API startup and Alembic | Set this to a direct connection to the same database when the application uses a transaction pooler. Schema changes and their session-level lock use this connection. With a direct runtime DSN, leave it unset. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Compose | Database name, role and password for the bundled PostgreSQL service. Use a private URL-safe password in the interpolated Compose DSN. Existing volumes retain their initialized credentials. |
 | `JWT_SECRET` | API | Private random signing secret of at least 32 bytes. Production rejects the development/example values. Rotation invalidates existing tokens. |
 | `CORS_ORIGINS` | API | Comma-separated exact browser origins, including scheme and any nonstandard port. Set this to the verified frontend origin. |
@@ -34,7 +35,7 @@ Store hosted secrets in the provider's secret manager. Supply only the public ad
 5. Build the root web project with Node 24 and `NEXT_PUBLIC_API_URL` set to the HTTPS API. Vercel uses `npm ci` and `npm run build`. The root Dockerfile packages the standalone Next.js server and static files. Render's Git deployment trigger is `checksPass`.
 6. Verify the deployed revision and logs on both services. From the public web origin, exercise registration, login, workspace isolation, an import, ledger totals, report download, assistant, forecasting, profile changes and logout/login persistence. Check for browser and network errors at desktop, tablet and phone sizes. Use a dedicated QA workspace for release verification.
 
-Local `tests/browser_journey.py --restart-api` restarts the **local** Compose service. Against a deployed test environment, pass `--url https://<web-host>` and omit `--restart-api`. Test service restarts separately on the intended provider. The browser journey creates persistent QA records at the target.
+Local `tests/browser_journey.py --restart-api --worker` restarts the **local** Compose API and requires a completed Redis/Celery job through the dashboard. Set `COMPOSE_PROJECT_NAME`, `FINSIGHT_API_PORT` and `FINSIGHT_WEB_PORT` when running an isolated stack alongside other services. Set the matching `NEXT_PUBLIC_API_URL`, `CORS_ORIGINS` and browser `--url`. Against a deployed test environment, pass its web URL and omit `--restart-api`. Test service restarts separately on the intended provider. The browser journey creates three QA workspaces at the target.
 
 ## PostgreSQL backup and restore
 
