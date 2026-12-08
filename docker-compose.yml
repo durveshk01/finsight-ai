@@ -40,7 +40,7 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SEED_DEMO: ${SEED_DEMO:-false}
     ports:
-      - "${FINSIGHT_API_PORT:-8000}:8000"
+      - "${FINSIGHT_BIND_ADDRESS:-0.0.0.0}:${FINSIGHT_API_PORT:-8000}:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -76,7 +76,7 @@ services:
         NEXT_PUBLIC_DEMO_ENABLED: ${SEED_DEMO:-false}
     restart: unless-stopped
     ports:
-      - "${FINSIGHT_WEB_PORT:-3000}:3000"
+      - "${FINSIGHT_BIND_ADDRESS:-0.0.0.0}:${FINSIGHT_WEB_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy

@@ -84,3 +84,4 @@ CI includes npm audits, pip-audit, a PostgreSQL schema check and a backup/restor
 - [API operations, imports and query semantics](docs/api.md)
 - [Forecasting methods and data requirements](docs/forecasting.md)
 - [Configuration, deployment, backups and troubleshooting](docs/deployment.md)
+- [Deploy the Python API to Cloud Run with Neon PostgreSQL](docs/deployment.md#google-cloud-run-and-neon)

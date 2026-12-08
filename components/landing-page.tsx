@@ -340,7 +340,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
               </div>
               <h3 className="mt-4 text-base font-semibold text-white">Idempotent Cloud Sync</h3>
               <p className="mt-2 text-xs leading-6 text-[#8b949e]">
-                Continuous synchronization between Android, Web, and Render PostgreSQL using monotonic sequence tokens, conflict resolution, and offline draft queues.
+                Android and web workspaces share the FinSight API. Android keeps offline edits on the device and uses a saved cursor to synchronize changes when it reconnects.
               </p>
             </div>
           </div>

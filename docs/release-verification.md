@@ -1,6 +1,6 @@
 # Release verification · 8 December 2026
 
-**Status: hold for integration and security verification.** The candidate contains application changes and locally tested financial workflows. It has no verified production web or API URL. The source revision on GitHub during verification was `7de0412b86b4eff2ead9c347b5d63bdf73b4462d`.
+The application passed full-stack integration and native Android checks. Public production acceptance is open because the configured API is unavailable. The deployment guide includes a replacement API host and a managed PostgreSQL configuration.
 
 ## Changes and audit findings
 
@@ -15,38 +15,25 @@
 | Performance | Account balances, operating totals, month and category totals, and forecast inputs use grouped queries. The overview retrieves eight recent entries directly and exports use batched reads. Production throughput, latency, memory and query plans remain unmeasured. |
 | Delivery | CI now includes frontend and Python dependency audits, an authenticated browser journey at three sizes, an API restart, PostgreSQL model comparison and a disposable database restore. Compose starts the worker after the API is healthy. |
 
-## Executed on the candidate
+## Executed checks
 
-| Check | Result | Scope |
+| Check | Result | Coverage |
 | --- | --- | --- |
-| Backend financial services | 23 passed | SQLite cross-business amounts, calendar aggregates, edits/delete/reopen, real CSV/XLSX files, duplicate handling, persisted revocation, forecasting and assistant classification/fallback. Local Python was 3.14.6 with available packages. |
-| Web Vitest | 15 passed | Dashboard, authentication errors, filters, ledger questions, display-name updates and financial utilities. Component HTTP fixtures are used. |
-| Mobile Jest | 65 passed | React Native screens with native-module fixtures, offline workspaces, money, storage, imports/exports and synchronization logic. |
-| Mobile build tools | 3 passed | Installed package compatibility and existing dependency patches. |
-| Static checks | Passed | Web ESLint, web and mobile TypeScript, Python byte compilation, Ruff fatal-error checks, YAML parsing and Git whitespace checks. Offline Expo compatibility used its local reference data. |
-| Web production build | Passed | Next.js 16.4.4 using webpack, Node 24.20.0, explicit loopback API URL and demo button disabled. |
-| Local Chromium | 3 public journeys passed | 390×844, 768×1024 and 1440×900. Checked sign-in/registration UI, HTML validation, showcase navigation, horizon change, FAQ, page width, console/exceptions and network failures. Home returned 200 and the missing route returned 404 with the expected headers. |
+| Python API and services | 63 passed on Python 3.12 | Authentication, authorization, cross-business isolation, CRUD, imports, migration from existing schemas, direct migration connection, reports, forecasts and ledger questions. FastAPI dependencies emitted two deprecation warnings. |
+| Web | 15 Vitest cases passed | Dashboard, authentication errors, filters, financial questions, profile edits and calculations. ESLint, TypeScript and the Next.js 16.5.1 production build passed. |
+| Expo / React Native | 65 Jest cases and 5 build-tool cases passed | Offline workspaces, imports and exports, storage, sync and native screens. The extraction regression test checks real tar contents and the archive digest. Clean installation reapplied all four dependency patches. Expo compatibility and TypeScript passed. |
+| Dependency advisories | No known findings reported | npm audited both lockfiles. pip-audit checked the Python environment locally; CI audited the API requirements on Linux. |
+| Authenticated Chromium | Three viewport sizes passed | 1440 × 900, 768 × 1024 and 390 × 844. Registration, real CSV import, a ledger-grounded answer, chart, report download, profile update, logout/login and persistence. The desktop journey also exercised Redis/Celery training from the dashboard and an API restart. |
+| PostgreSQL | Migration comparison and restore passed | PostgreSQL 17 matched the SQLAlchemy models. A new database restored from a custom-format dump contained all three QA imports, both forecast targets and revision `0004_revoked_sessions`. |
+| Android APK | Built and exercised on API 29 and API 35 | GitHub's two emulator jobs verified the same PR-built 64-bit APK. Version 1.1.1 uses Android version code 3. Main-branch builds use the configured release key. |
+| Cloud Run configuration | Local production-mode container passed | The non-root image listened on port 8080 with demo seeding off. Verified CORS, registration, import, synchronous forecasting, restart, login and the persisted ledger answer. The Google Cloud CLI selected 25 files for upload. |
 
-**106 automated test cases passed.** The three public browser journeys are counted separately. The backend tests reopened actual SQLite databases. The external interpreter's success, invalid response, timeout and 429 paths used controlled responses. No FinSight-specific OpenAI key was available for a live request.
+The service, UI and build-tool suites contain 148 test cases. Browser journeys and real Android emulator jobs are counted separately. GitHub ran all seven PR jobs successfully, including the Docker stack and the two emulator jobs. [Verified run](https://github.com/durveshk01/finsight-ai/actions/runs/48050872446) · [Pull request](https://github.com/durveshk01/finsight-ai/pull/1) · [Latest main CI](https://github.com/durveshk01/finsight-ai/actions/workflows/ci.yml?query=branch%3Amain) · [Android releases and checksums](https://github.com/durveshk01/finsight-ai/releases)
 
-A read-only secret-pattern check covered the 21 locally reachable commits and candidate source files. It looked for private keys, common provider token formats, credential-bearing database URLs and sensitive filenames. It found no matches in those patterns. Intentional development and test credentials are documented as such.
+## Public hosting
 
-## Checks awaiting an external environment
-
-- The full FastAPI suite stopped during fixture import because FastAPI was missing. Python 3.12, Alembic and other pinned packages could not be installed from the restricted network. HTTP integration, migration upgrades, tenant/role enforcement over HTTP and the authenticated browser journey still require a complete stack.
-- Docker and a usable PostgreSQL service were unavailable locally. Compose startup, PostgreSQL migration locking, schema comparison, backup restoration, API restart, queued Celery training and cloud mobile synchronization remain unverified on this revision.
-- Native prebuild completed. The Android APK build could not fetch Gradle. A retry with the installed Gradle 8.14.3 distribution stopped at the uncached `org.gradle.toolchains.foojay-resolver-convention:0.5.0` plugin. Candidate signing, APK installation and API 29/35 emulator runs remain unverified.
-- The npm advisory endpoint was unreachable for both lockfiles. The original GitHub run reported **45 mobile findings** including one critical (`cross-spawn`), six high, 37 moderate and one low. Dependency resolution and refreshed audits require registry access. The original backend, web and Compose jobs passed. The original native jobs were skipped after the mobile failure. [Original GitHub Actions run](https://github.com/durveshk01/finsight-ai/actions/runs/48020613737)
-
-## Publication and hosting
-
-The shared checkout's Git metadata is read-only. The GitHub connector required approval to create a branch and this session disallowed approvals. Shell Git could not reach GitHub. The release handoff uses a local candidate branch and Git bundle. Open a pull request from that branch to run the candidate workflow.
-
-The recorded Vercel project returned 404 in the linked team. Render requires reconnection. Railway had no dedicated FinSight project and creating one required approval. The connected Supabase inventory had no project identified as FinSight. No production database, migrations, worker or provider calls were verified. Requests to the historical web and API hostnames returned no HTTP response from this environment.
-
-## Steps to release
-
-1. Restore the candidate from the supplied bundle into a clean checkout. Push the release branch to `durveshk01/finsight-ai` and open a pull request targeting `main`.
-2. On a network-enabled runner with Node 24 and Python 3.12, update the affected transitive dependencies within the Expo/React Native compatibility constraints. Refresh both lockfiles as needed, review the dependency audits and run the complete CI workflow, including native jobs.
-3. Reconnect the target frontend and backend projects and supply a dedicated PostgreSQL connection. Configure the API signing secret and production CORS origin, then rebuild the web client with the final API origin. Add Redis/worker and an OpenAI project key for the optional services enabled for the deployment.
-4. Run the live financial workflow, restart and restore checks with a dedicated QA workspace. Record deployed Git SHAs, verified HTTPS URLs, health responses and production log results. [Deployment and recovery instructions](deployment.md)
+- The existing production web alias returned HTTP 200. The API address configured in Vercel returned HTTP 404 at its database readiness endpoint. Production registration, financial requests, persistence, provider calls and logs could not be certified. [Web](https://finsight-ai-demo.vercel.app/) · [Previously configured API health](https://finsight-api-public.onrender.com/health)
+- A protected Vercel preview served the updated client. Chromium passed sign-in and registration screen checks, showcase navigation and the 90-day chart at desktop, tablet and phone sizes. The application returned 404 for an unknown route. The temporary verification credential was revoked. [Preview](https://finsight-ai-demo-q9vahdrgn-durvesh-s-projects1.vercel.app/)
+- The alternative deployment uses Google Cloud Run for FastAPI and Neon for persistent PostgreSQL. The connected Google Cloud account showed no billing account and no FinSight project. Neon's free Vercel integration returned `integration_terms_acceptance_required`; no database was created. Railway reported an expired trial. [Cloud Run deployment instructions](deployment.md#google-cloud-run-and-neon) · [Neon account-owner acceptance](https://vercel.com/durvesh-s-projects1/~/integrations/accept-terms/neon)
+- The deterministic ledger assistant and statistical forecasts ran with real persisted data. OpenAI interpretation was tested with controlled success, timeout, invalid-response and rate-limit cases. No FinSight-specific OpenAI key was available for a live provider call.
+- An existing hosted customer database or backup has not been transferred. Before switching customer traffic, restore and reconcile any historical data, verify the new origin and readiness endpoints, and run the authenticated smoke test against the public URL. Production workload capacity and backup retention require the provisioned environment.

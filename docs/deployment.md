@@ -6,6 +6,26 @@ The web client is a Next.js application at the repository root. The API needs a 
 
 `docker-compose.yml` runs the complete stack, including the worker, on a container host. It publishes web port 3000 and API port 8000. Put the public web and API endpoints behind HTTPS and restrict the database and Redis to their private network. An alternative is Vercel for the web client and the existing Render Docker configuration for the API, with PostgreSQL supplied separately. The current Render Blueprint's free instance setting is for evaluation. Measure peak memory, forecast runtime and cold starts before selecting a production instance.
 
+## Google Cloud Run and Neon
+
+The API can run independently of Render. Cloud Run builds `backend/Dockerfile`, supplies its HTTP port and scales the container. Neon holds the ledger in PostgreSQL. Vercel serves the web client. Cloud Run accepts HTTP/1 requests up to 32 MiB, which accommodates the API's 10 MiB statement upload. Neon Functions currently supports JavaScript and TypeScript. FinSight's Python forecasting and spreadsheet libraries run in the API container. [Cloud Run limits](https://cloud.google.com/run/quotas) · [Neon Functions](https://neon.com/docs/compute/functions/overview)
+
+1. Select a dedicated billing-enabled Google Cloud project. Enable Cloud Run, Cloud Build, Artifact Registry and Secret Manager. Create the runtime service account `finsight-api`. The deploying identity needs Cloud Run source-deployment permissions, permission to use the runtime account and permission to make this API publicly reachable. The build service account needs the Cloud Run Builder role. Financial routes still require a FinSight bearer token. [Source deployment permissions](https://cloud.google.com/run/docs/deploying-source-code)
+2. Create a dedicated Neon project and use its TLS connection string. In Google Secret Manager, store the direct DSN as `finsight-database-url` and a private random signing value of at least 32 bytes as `finsight-jwt-secret`. Grant the runtime account Secret Manager Secret Accessor on those individual secrets. For a pooled runtime DSN, also store the direct DSN separately and set `FINSIGHT_DIRECT_DB_SECRET` to its secret reference, such as `finsight-database-direct:latest`. Use separate databases or branches and secrets for preview deployments. [Neon connection pooling](https://neon.com/docs/connect/connection-pooling)
+3. From a checkout of the intended release in Cloud Shell or a terminal with Bash, Python 3 and an authenticated Google Cloud CLI, run the following. The script accepts Secret Manager references. It prints the API address after the database-backed health check succeeds.
+
+   ```sh
+   export FINSIGHT_GCP_PROJECT=your-finsight-project-id
+   export FINSIGHT_GCP_REGION=us-east4
+   export FINSIGHT_WEB_ORIGIN=https://finsight-ai-demo.vercel.app
+   bash deploy/cloud-run.sh
+   ```
+
+4. The default configuration trains forecasts synchronously and scales the API to zero when idle. To enable queued training, supply a reachable private Redis-compatible service, store its TLS connection string in Secret Manager and set `FINSIGHT_REDIS_SECRET` to the secret reference. The script deploys a Cloud Run worker pool using the ready API revision's image digest before enabling the broker on the API. A running worker pool incurs charges while idle. To enable model-assisted question interpretation, set `FINSIGHT_OPENAI_SECRET` to the OpenAI key's secret reference before running the script.
+5. Set Vercel's production `NEXT_PUBLIC_API_URL` to the returned HTTPS origin. Rebuild the web client, verify the browser journeys and check both services' logs. Use `/api/health` and `/health` for readiness. Confirm backup retention in the Neon plan and rehearse recovery to a separate database.
+
+The script uses the dedicated database's default schema. When moving an existing installation, restore its backup before sending customer traffic to the new API, compare ledger counts and balances, and run `alembic check`. If the backup uses a custom namespace, set `FINSIGHT_DB_SCHEMA` to match and use a direct DSN unless the pooler supports the required search path. For Redis over TLS, use a Celery-compatible broker URL with certificate verification enabled.
+
 ## Environment
 
 | Variable | Used by | Value and behavior |
@@ -23,6 +43,7 @@ The web client is a Next.js application at the repository root. The API needs a 
 | `FINSIGHT_OPENAI_API_KEY` | API only | Optional secret for interpreting additional question phrasing. Local ledger calculations and statistical forecasts work without it. |
 | `FINSIGHT_OPENAI_MODEL` | API only | Defaults to `gpt-4o-mini`. Select a model available to the project that supports structured JSON output on Chat Completions. |
 | `EXPO_PUBLIC_API_URL` | Mobile build | Optional prefill for the API address. Cloud mode accepts HTTPS. |
+| `FINSIGHT_BIND_ADDRESS` | Compose | Set to `127.0.0.1` to keep the published web and API ports on the current machine. |
 
 Store hosted secrets in the provider's secret manager. Supply only the public addresses and demo display flag to client builds. The API's standalone development settings use an SQLite file relative to the process working directory. Docker Compose persists PostgreSQL and Redis in named volumes.
 

@@ -1,0 +1,15 @@
+/*
+!/Dockerfile
+!/requirements.txt
+!/alembic.ini
+!/app
+!/migrations
+**/__pycache__/
+**/*.py[cod]
+**/.env*
+**/*.db*
+**/*.sqlite*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
