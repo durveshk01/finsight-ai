@@ -1,45 +1,64 @@
-# Deployment and release operations
+# Deployment and operations
 
-## Web/API development
+## Service layout
 
-Copy `.env.example` to `.env` and run `docker compose up --build`. The stack includes web on port 3000, API on 8000, PostgreSQL 17, Redis 7, and an optional Celery worker. `SEED_DEMO=true` creates the documented demo account; set it to false for real business deployments.
+The web client is a Next.js application at the repository root. The API needs a long-running Python container for financial calculations, file processing and statistical models. Use dedicated persistent PostgreSQL for production. Redis and a Celery worker support background training. Synchronous training and the ledger assistant also operate without them.
 
-Standalone API: Python 3.12, `backend/requirements.txt`, `DATABASE_URL` (defaults to local SQLite), Alembic `upgrade head`, then `uvicorn app.main:app --port 8000`. Startup applies migrations. Standalone web: Node 24, `npm ci`, `npm run build`, `npm start`.
+`docker-compose.yml` runs the complete stack, including the worker, on a container host. It publishes web port 3000 and API port 8000. Put the public web and API endpoints behind HTTPS and restrict the database and Redis to their private network. An alternative is Vercel for the web client and the existing Render Docker configuration for the API, with PostgreSQL supplied separately. The current Render Blueprint's free instance setting is for evaluation. Measure peak memory, forecast runtime and cold starts before selecting a production instance.
 
-## Render/Vercel configuration
+## Environment
 
-`render.yaml` declares the Docker API, `APP_ENV=production`, namespace `DATABASE_SCHEMA=finsight`, a generated JWT secret, demo seeding disabled, one CORS origin, and `/health`. It neither provisions nor selects a database: supply `DATABASE_URL` in Render. The prior template named `cloudvault-db`; that name alone does not establish authorization. For an existing service, check its current environment rather than assuming a Blueprint update cleared the old value. Confirm ownership, isolation, backup, permissions, and any charges before applying the Blueprint. Do not point startup migrations at an unapproved shared database. Disabling seeding does not deactivate previously seeded accounts; review those in the target database before going live.
+| Variable | Used by | Value and behavior |
+| --- | --- | --- |
+| `APP_ENV` | API | Set to `production` for a hosted workspace. Render also enables production checks. |
+| `DATABASE_URL` | API and worker | Supply an explicit PostgreSQL DSN and the provider's TLS options. `postgres://` and `postgresql://` select psycopg 3. Compose builds its internal DSN from the three `POSTGRES_*` variables. |
+| `DATABASE_SCHEMA` | API and worker | Optional lowercase PostgreSQL namespace, such as `finsight`. Configure the same value on both. The API migration role must be able to create or migrate the selected namespace. |
+| `DATABASE_URL_UNPOOLED` | API startup and Alembic | Set this to a direct connection to the same database when the application uses a transaction pooler. Schema changes and their session-level lock use this connection. With a direct runtime DSN, leave it unset. |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Compose | Database name, role and password for the bundled PostgreSQL service. Use a private URL-safe password in the interpolated Compose DSN. Existing volumes retain their initialized credentials. |
+| `JWT_SECRET` | API | Private random signing secret of at least 32 bytes. Production rejects the development/example values. Rotation invalidates existing tokens. |
+| `CORS_ORIGINS` | API | Comma-separated exact browser origins, including scheme and any nonstandard port. Set this to the verified frontend origin. |
+| `NEXT_PUBLIC_API_URL` | Web build | Public API origin. A production Vercel build requires a valid HTTPS address. Rebuild the frontend after changing it. |
+| `SEED_DEMO`, `NEXT_PUBLIC_DEMO_ENABLED` | API, web build | Leave demo seeding and demo login disabled for customer workspaces. Compose derives the web build flag from `SEED_DEMO`. Existing seeded accounts require a separate review. |
+| `REDIS_URL` | API and worker | Private Redis service for shared rate limits, broker and task results. Configure both services and start the worker when enabling queued training. |
+| `FINSIGHT_OPENAI_API_KEY` | API only | Optional secret for interpreting additional question phrasing. Local ledger calculations and statistical forecasts work without it. |
+| `FINSIGHT_OPENAI_MODEL` | API only | Defaults to `gpt-4o-mini`. Select a model available to the project that supports structured JSON output on Chat Completions. |
+| `EXPO_PUBLIC_API_URL` | Mobile build | Optional prefill for the API address. Cloud mode accepts HTTPS. |
 
-- `DATABASE_URL`: required explicitly in production. Standard `postgresql://` and `postgres://` provider URLs use the installed psycopg 3 driver; preserve the provider's TLS options. SQLite is intended for standalone development.
-- `DATABASE_SCHEMA`: optional application namespace; tenant membership still scopes financial data by business.
-- `JWT_SECRET`: non-default random secret with at least 32 bytes; production/Render startup rejects weak/default secrets.
-- `SEED_DEMO`: true only when the known demo account/data are intended.
-- `CORS_ORIGINS`: comma-separated permitted web origins.
-- `REDIS_URL`: optional shared rate-limit/background-service endpoint.
+Store hosted secrets in the provider's secret manager. Supply only the public addresses and demo display flag to client builds. The API's standalone development settings use an SQLite file relative to the process working directory. Docker Compose persists PostgreSQL and Redis in named volumes.
 
-Vercel builds the repository root with `npm run build`; set `NEXT_PUBLIC_API_URL` to the actual HTTPS API URL. `NEXT_PUBLIC_DEMO_ENABLED=true` exposes public demo sign-in only for an intentionally seeded, isolated demo deployment; leave it unset in production. `/health` performs a read-only database round trip and returns 503 if it fails; this is not a migration-integrity or financial-workflow test. Test authenticated ledger/invoice/sync routes separately.
+## Deploy a candidate
 
-The previously referenced `https://finsight-api-public.onrender.com/health` returned **404** during this work. The web demo returning 200 does not prove a compatible API is deployed. API 1.1.0/protocol 2 must be deployed and configured before claiming live mobile cloud sync works.
+1. Run the required CI jobs on the exact candidate revision. Review dependency audit output and resolve findings before promotion. For the Android package, the native jobs exercise the signed artifact on API 29 and 35.
+2. Take a database backup and restore it to a disposable target. Set `APP_ENV=production`, the private `JWT_SECRET`, database connection, browser origin and `SEED_DEMO=false` on the API. Verify the database/namespace belongs to this project.
+3. Deploy `backend/Dockerfile` with build context `backend/`. Its start command runs Uvicorn on `PORT`. Startup migrates the database to `0004_revoked_sessions`. PostgreSQL startups serialize migrations in the same configured namespace.
+4. Configure `/health` as the API readiness probe and check `/api/health` as well. If queued training is enabled, start `celery -A app.tasks.celery_app worker --loglevel=info --pool=solo` from the same backend image after migration. Use the same database/namespace and Redis URL.
+5. Build the root web project with Node 24 and `NEXT_PUBLIC_API_URL` set to the HTTPS API. Vercel uses `npm ci` and `npm run build`. The root Dockerfile packages the standalone Next.js server and static files. Render's Git deployment trigger is `checksPass`.
+6. Verify the deployed revision and logs on both services. From the public web origin, exercise registration, login, workspace isolation, an import, ledger totals, report download, assistant, forecasting, profile changes and logout/login persistence. Check for browser and network errors at desktop, tablet and phone sizes. Use a dedicated QA workspace for release verification.
 
-## Android release builds
+Local `tests/browser_journey.py --restart-api --worker` restarts the **local** Compose API and requires a completed Redis/Celery job through the dashboard. Set `COMPOSE_PROJECT_NAME`, `FINSIGHT_API_PORT` and `FINSIGHT_WEB_PORT` when running an isolated stack alongside other services. Set the matching `NEXT_PUBLIC_API_URL`, `CORS_ORIGINS` and browser `--url`. Against a deployed test environment, pass its web URL and omit `--restart-api`. Test service restarts separately on the intended provider. The browser journey creates three QA workspaces at the target.
 
-See [mobile/README.md](../mobile/README.md). From `mobile/`, use Node 24, Java 21, Android SDK 36/build-tools 36.0.0, then `npm ci` and `npm run build:android`. No EAS account is required.
+## PostgreSQL backup and restore
 
-The script produces a signed, bundled, non-debuggable `artifacts/FinSight-AI-1.1.0.apk` for arm64-v8a/x86_64 and an accompanying SHA-256 file. Android API 24+ is required. Keep ignored `.signing/` privately backed up. External signing configuration is supported through `FINSIGHT_KEYSTORE_PATH`, `FINSIGHT_KEY_ALIAS`, `FINSIGHT_STORE_PASSWORD`, and `FINSIGHT_KEY_PASSWORD`.
+Use the managed provider's scheduled, encrypted backups and retention settings, or schedule `pg_dump` outside the application container. Store backups separately from the deployment machine and repository. Keep a record of successful restore drills. The following POSIX shell example uses the Compose service and a fresh disposable restore database. Set `BACKUP_FILE` to a private path outside the checkout.
 
-For CI signing, `node scripts/configure-ci-signing.cjs owner/repository` stores the generated key/password as encrypted GitHub Actions secrets without printing them. Main-branch builds reuse that key; PR builds without release secrets use temporary validation keys. Never put keystore files, passwords, `.env.local`, or tokens into source control/release assets.
+```sh
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$BACKUP_FILE"
+docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" finsight_restorecheck'
+docker compose exec -T db sh -c 'pg_restore --exit-on-error --no-owner -U "$POSTGRES_USER" -d finsight_restorecheck' < "$BACKUP_FILE"
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d finsight_restorecheck -c "TABLE alembic_version"'
+```
 
-## Release verification and publication
+Run the last query in the configured schema if using a custom namespace. Check workspace, transaction and payment counts against the source. CI exercises a disposable dump/restore after importing records through the browser. Android signing material and device-only financial backups require separate storage. [Android release operations](../mobile/README.md)
 
-The CI workflow checks:
+## Troubleshooting
 
-1. Backend Alembic upgrade/check and pytest.
-2. Web clean install, lint, typecheck, UI tests, and production build.
-3. Mobile clean install with patches, Expo compatibility, typecheck, Jest/native rendering, build-tool regressions, and audit threshold (moderate or higher).
-4. Signed APK identity/signature/non-debuggable status, embedded JS/Hermes, and both 64-bit ABIs.
-5. Installation and real native financial/file/import/restore/persistence workflows using the **same APK artifact** on API 29 and 35 x86_64 emulators, with screenshots/logs/results retained.
-6. A fresh PostgreSQL-backed Compose stack, frontend reachability, login, analytics, and cash forecast smoke checks.
+| Symptom | What to check |
+| --- | --- |
+| Web loads but sign-in fails | Inspect the browser request origin and status. Confirm the compiled `NEXT_PUBLIC_API_URL`, the API's HTTPS certificate and exact `CORS_ORIGINS`. |
+| Health returns 503 or startup exits | Check database service reachability, TLS, namespace permissions, migration logs, the production signing secret and `DATABASE_URL`. |
+| Sign-in or generation returns 429 | Respect `Retry-After`. Check shared Redis availability and the reverse proxy's trusted client-address configuration. |
+| Ordinary ledger questions work, an unusual question does not | Check whether the question fits the supported metrics and periods. For optional interpretation, verify the server-side key, model access and provider quota. |
+| Forecast task stays pending | Check the Celery worker, broker, result backend and database settings. Use the synchronous training endpoint on an API-only installation. |
+| Windows production build cannot load native SWC | Try `npm run build -- --webpack` with the installed Next.js version. Stop an older standalone server before rebuilding its output directory. |
 
-Inspect the actual job outcomes; a unit-suite pass or build badge alone is not device verification. CI emits `android-validation-apk` plus per-emulator native verification artifacts. Publish the APK that passed those checks, together with its matching `.apk.sha256`, under a new versioned GitHub release. Compare downloaded artifact hashes and APK signing certificate before publication.
-
-Document actual tested environments and any remaining physical-device/live-cloud gaps. A signed artifact alone does not verify unsupported ABIs, iOS, arbitrary hardware, or the currently missing hosted API. Preserve the signing key for compatible subsequent Android updates.
+Verified production addresses and release blockers belong in the release record. [Current verification](release-verification.md)

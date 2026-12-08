@@ -30,13 +30,17 @@ services:
     build: ./backend
     restart: unless-stopped
     environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_SCHEMA: ${DATABASE_SCHEMA:-}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-finsight}:${POSTGRES_PASSWORD:-finsight-local}@db:5432/${POSTGRES_DB:-finsight}
       JWT_SECRET: ${JWT_SECRET:-local-development-only-change-me}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      FINSIGHT_OPENAI_API_KEY: ${FINSIGHT_OPENAI_API_KEY:-}
+      FINSIGHT_OPENAI_MODEL: ${FINSIGHT_OPENAI_MODEL:-gpt-4o-mini}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      SEED_DEMO: ${SEED_DEMO:-true}
+      SEED_DEMO: ${SEED_DEMO:-false}
     ports:
-      - "8000:8000"
+      - "${FINSIGHT_API_PORT:-8000}:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -53,6 +57,7 @@ services:
     restart: unless-stopped
     command: ["celery", "-A", "app.tasks.celery_app", "worker", "--loglevel=info", "--pool=solo"]
     environment:
+      DATABASE_SCHEMA: ${DATABASE_SCHEMA:-}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-finsight}:${POSTGRES_PASSWORD:-finsight-local}@db:5432/${POSTGRES_DB:-finsight}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     depends_on:
@@ -60,16 +65,18 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      api:
+        condition: service_healthy
 
   frontend:
     build:
       context: .
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
-        NEXT_PUBLIC_DEMO_ENABLED: ${SEED_DEMO:-true}
+        NEXT_PUBLIC_DEMO_ENABLED: ${SEED_DEMO:-false}
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "${FINSIGHT_WEB_PORT:-3000}:3000"
     depends_on:
       api:
         condition: service_healthy

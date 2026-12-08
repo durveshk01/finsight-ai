@@ -2,7 +2,7 @@
   "expo": {
     "name": "FinSight AI",
     "slug": "finsight-ai",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "scheme": "finsight",
     "newArchEnabled": true,
     "orientation": "portrait",
@@ -19,7 +19,7 @@
     },
     "android": {
       "package": "ai.finsight.mobile",
-      "versionCode": 2,
+      "versionCode": 3,
       "allowBackup": false,
       "edgeToEdgeEnabled": true,
       "adaptiveIcon": {

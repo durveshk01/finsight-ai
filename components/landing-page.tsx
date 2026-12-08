@@ -27,6 +27,11 @@ const sampleForecastData = [
   { day: "Day 30", actual: null, forecast: 19200, lower: 16900, upper: 21500 },
 ];
 
+const extendedSample = [...sampleForecastData, ...[45, 60, 75, 90].map(day => {
+  const value = Math.round(19200 * (1.02 ** ((day - 30) / 7)));
+  return { day: "Day " + day, actual: null, forecast: value, lower: Math.round(value * .88), upper: Math.round(value * 1.12) };
+})];
+
 const faqs = [
   {
     q: "How does FinSight AI protect our company's financial data?",
@@ -88,12 +93,12 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
             </div>
           </div>
 
-          <nav className="hidden items-center gap-8 text-sm font-medium text-[#8b949e] md:flex">
+          <nav className="hidden items-center gap-8 text-sm font-medium text-[#8b949e] lg:flex">
             <a href="#features" className="transition hover:text-white">Capabilities</a>
             <a href="#forecasting" className="transition hover:text-white">Forecasting</a>
             <a href="#mobile" className="transition hover:text-white">Mobile</a>
             <a href="#security" className="transition hover:text-white">Security</a>
-            <a href="#pricing" className="transition hover:text-white">Pricing</a>
+            <a href="#access" className="transition hover:text-white">Get the app</a>
             <a href="#faq" className="transition hover:text-white">FAQ</a>
           </nav>
 
@@ -173,11 +178,11 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
                 <div className="h-3 w-3 rounded-full bg-[#f85149]" />
                 <div className="h-3 w-3 rounded-full bg-[#d29922]" />
                 <div className="h-3 w-3 rounded-full bg-[#3fb950]" />
-                <span className="ml-2 text-xs font-semibold text-[#c9d1d9]">FinSight Command Center · Acme Global Technologies</span>
+                <span className="ml-2 text-xs font-semibold text-[#c9d1d9]">Illustrative workspace · Acme Global Technologies</span>
               </div>
               <div className="flex items-center gap-2 text-xs">
                 <span className="rounded-md bg-[#21262d] px-2.5 py-1 text-[#8b949e]">Currency: USD</span>
-                <span className="rounded-md bg-[#238636]/20 px-2.5 py-1 font-semibold text-[#3fb950]">Live Sync</span>
+                <span className="rounded-md bg-[#238636]/20 px-2.5 py-1 font-semibold text-[#3fb950]">Sample data</span>
               </div>
             </div>
 
@@ -224,18 +229,18 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
             <div className="mt-6 rounded-xl border border-[#30363d] bg-[#0d1117] p-4 sm:p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="text-sm font-semibold text-white">Revenue Trajectory & 30-Day ML Forecast</div>
-                  <div className="text-xs text-[#8b949e]">Actual historical revenue mapped into XGBoost forecast with 90% confidence bands</div>
+                  <div className="text-sm font-semibold text-white">Illustrative revenue · {selectedHorizon === "30d" ? "30" : "90"} days</div>
+                  <div className="text-xs text-[#8b949e]">Example history and a projected range using sample assumptions.</div>
                 </div>
                 <div className="flex items-center gap-1.5 rounded-lg border border-[#30363d] bg-[#161b22] p-1 text-xs">
                   <button
-                    onClick={() => setSelectedHorizon("30d")}
+                    aria-pressed={selectedHorizon === "30d"} onClick={() => setSelectedHorizon("30d")}
                     className={`rounded px-2.5 py-1 font-medium transition ${selectedHorizon === "30d" ? "bg-[#238636] text-white" : "text-[#8b949e] hover:text-white"}`}
                   >
                     30 Days
                   </button>
                   <button
-                    onClick={() => setSelectedHorizon("90d")}
+                    aria-pressed={selectedHorizon === "90d"} onClick={() => setSelectedHorizon("90d")}
                     className={`rounded px-2.5 py-1 font-medium transition ${selectedHorizon === "90d" ? "bg-[#238636] text-white" : "text-[#8b949e] hover:text-white"}`}
                   >
                     90 Days
@@ -245,7 +250,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
 
               <div className="h-[240px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={sampleForecastData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <ComposedChart data={selectedHorizon === "30d" ? sampleForecastData : extendedSample} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                     <CartesianGrid stroke="#21262d" strokeDasharray="3 3" vertical={false} />
                     <XAxis dataKey="day" stroke="#8b949e" tick={{ fontSize: 11 }} axisLine={false} tickLine={false} />
                     <YAxis stroke="#8b949e" tick={{ fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
@@ -359,7 +364,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
                 <div>
                   <div className="flex items-center justify-between text-xs font-medium">
                     <span className="text-[#c9d1d9]">Projected Revenue Growth</span>
-                    <span className="font-bold text-[#3fb950]">+{scenarioGrowth}%</span>
+                    <span className="font-bold text-[#3fb950]">{scenarioGrowth > 0 ? "+" : ""}{scenarioGrowth}%</span>
                   </div>
                   <input
                     type="range"
@@ -403,7 +408,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
                 <div className="rounded-xl border border-[#30363d] bg-[#0d1117] p-4">
                   <span className="text-[11px] text-[#8b949e]">Adjusted Monthly Revenue</span>
                   <div className="mt-1 text-lg font-bold text-white">${simulatedRev.toLocaleString()}</div>
-                  <span className="text-[10px] text-[#3fb950]">+{scenarioGrowth}% growth</span>
+                  <span className="text-[10px] text-[#3fb950]">{scenarioGrowth > 0 ? "+" : ""}{scenarioGrowth}% growth</span>
                 </div>
 
                 <div className="rounded-xl border border-[#30363d] bg-[#0d1117] p-4">
@@ -450,7 +455,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
                   <span>9:41 AM</span>
                   <div className="flex items-center gap-1.5 text-[10px] text-[#3fb950]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[#3fb950]" />
-                    Local Engine Active
+                    Illustrative device view
                   </div>
                 </div>
 
@@ -507,7 +512,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
                 Powerful Android Mobile Application
               </h2>
               <p className="mt-4 text-sm leading-7 text-[#8b949e]">
-                FinSight AI delivers a full-fledged native mobile experience built with React Native and Expo. It stores records in a local SQLite database, allowing you to search, calculate KPIs, and draft transactions with zero latency even when flying or off-grid.
+                FinSight AI delivers a full-fledged native mobile experience built with React Native and Expo. It saves financial records in app-private storage and keeps cloud credentials in Android SecureStore. You can search the ledger, review balances and draft transactions offline.
               </p>
 
               <div className="mt-6 space-y-3">
@@ -539,12 +544,12 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
       <section id="security" className="py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="mx-auto max-w-3xl text-center">
-            <span className="text-xs font-semibold uppercase tracking-widest text-[#58a6ff]">Bank-Grade Security</span>
+            <span className="text-xs font-semibold uppercase tracking-widest text-[#58a6ff]">Workspace security</span>
             <h2 className="mt-2 text-3xl font-bold tracking-tight text-white sm:text-4xl">
-              Strict Isolation. Zero Compromises.
+              How access is controlled
             </h2>
             <p className="mt-4 text-sm text-[#8b949e]">
-              Built from the ground up for strict regulatory isolation, cryptographic integrity, and compliance.
+              Membership and workspace roles govern access to the financial API.
             </p>
           </div>
 
@@ -558,13 +563,13 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
             <div className="rounded-xl border border-[#30363d] bg-[#161b22] p-5 text-center">
               <ShieldCheck size={24} className="mx-auto text-[#3fb950]" />
               <div className="mt-3 text-sm font-bold text-white">Multi-Tenant Scoping</div>
-              <p className="mt-1 text-xs text-[#8b949e]">All SQL queries enforce workspace ownership checks at the ORM layer.</p>
+              <p className="mt-1 text-xs text-[#8b949e]">The API checks membership before serving a workspace’s records.</p>
             </div>
 
             <div className="rounded-xl border border-[#30363d] bg-[#161b22] p-5 text-center">
               <Database size={24} className="mx-auto text-[#a371f7]" />
               <div className="mt-3 text-sm font-bold text-white">Decimal Monetary Math</div>
-              <p className="mt-1 text-xs text-[#8b949e]">Guaranteed exact precision using SQL Numeric(16,2) without floating point errors.</p>
+              <p className="mt-1 text-xs text-[#8b949e]">Ledger amounts and balances use fixed-precision database columns.</p>
             </div>
 
             <div className="rounded-xl border border-[#30363d] bg-[#161b22] p-5 text-center">
@@ -576,90 +581,12 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
         </div>
       </section>
 
-      {/* Pricing Section */}
-      <section id="pricing" className="border-t border-[#30363d] bg-[#161b22]/40 py-20">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-2xl text-center">
-            <span className="text-xs font-semibold uppercase tracking-widest text-[#3fb950]">Predictable Plans</span>
-            <h2 className="mt-2 text-3xl font-bold tracking-tight text-white sm:text-4xl">
-              Illustrative workspace plans
-            </h2>
-            <p className="mt-4 text-sm text-[#8b949e]">
-              These are illustrative plans, not offers for sale. This deployment has no billing, trial enrollment, or sales checkout. All workspace buttons open the existing app.
-            </p>
-          </div>
-
-          <div className="mt-12 grid gap-8 lg:grid-cols-3">
-            {/* Starter Plan */}
-            <div className="rounded-2xl border border-[#30363d] bg-[#0d1117] p-8">
-              <div className="text-base font-bold text-white">Starter</div>
-              <p className="mt-2 text-xs text-[#8b949e]">For early stage startups and sole proprietors.</p>
-              <div className="mt-6 flex items-baseline gap-1">
-                <span className="text-3xl font-extrabold text-white">$0</span>
-                <span className="text-xs text-[#8b949e]">/ forever free</span>
-              </div>
-              <ul className="mt-6 space-y-3 text-xs text-[#c9d1d9]">
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> 1 Business Workspace</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> Unlimited Transactions</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> 30-Day Financial Forecasting</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> Android Mobile App Access</li>
-              </ul>
-              <button
-                onClick={onLaunchApp}
-                className="mt-8 w-full rounded-xl border border-[#30363d] bg-[#161b22] py-2.5 text-xs font-semibold text-white transition hover:bg-[#21262d]"
-              >
-                Get Started
-              </button>
-            </div>
-
-            {/* Growth Plan */}
-            <div className="relative rounded-2xl border-2 border-[#238636] bg-[#0d1117] p-8 shadow-xl">
-              <span className="absolute -top-3 right-6 rounded-full bg-[#238636] px-3 py-1 text-[10px] font-bold text-white uppercase tracking-wider">
-                Popular
-              </span>
-              <div className="text-base font-bold text-white">Growth</div>
-              <p className="mt-2 text-xs text-[#8b949e]">For scaleups needing predictive treasury forecasting.</p>
-              <div className="mt-6 flex items-baseline gap-1">
-                <span className="text-3xl font-extrabold text-white">$49</span>
-                <span className="text-xs text-[#8b949e]">/ month</span>
-              </div>
-              <ul className="mt-6 space-y-3 text-xs text-[#c9d1d9]">
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> Up to 5 Business Workspaces</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> 90-Day & 365-Day ML Forecasting</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> SARIMA & Gradient Boosting Models</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> Multi-User Team Roles & Audit Logs</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> PDF & Excel Executive Reports</li>
-              </ul>
-              <button
-                onClick={onLaunchApp}
-                className="mt-8 w-full rounded-xl bg-[#238636] py-2.5 text-xs font-semibold text-white shadow-md shadow-[#238636]/25 transition hover:bg-[#2ea043]"
-              >
-                Open workspace
-              </button>
-            </div>
-
-            {/* Enterprise Plan */}
-            <div className="rounded-2xl border border-[#30363d] bg-[#0d1117] p-8">
-              <div className="text-base font-bold text-white">Enterprise</div>
-              <p className="mt-2 text-xs text-[#8b949e]">For mid-market enterprises & financial firms.</p>
-              <div className="mt-6 flex items-baseline gap-1">
-                <span className="text-3xl font-extrabold text-white">$199</span>
-                <span className="text-xs text-[#8b949e]">/ month</span>
-              </div>
-              <ul className="mt-6 space-y-3 text-xs text-[#c9d1d9]">
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> Unlimited Workspaces & Seats</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> Dedicated Celery Forecast Workers</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> Custom Accounting Ingestion API</li>
-                <li className="flex items-center gap-2"><CheckCircle2 size={14} className="text-[#3fb950]" /> Custom SLA & Dedicated Engineer</li>
-              </ul>
-              <button
-                onClick={onLaunchApp}
-                className="mt-8 w-full rounded-xl border border-[#30363d] bg-[#161b22] py-2.5 text-xs font-semibold text-white transition hover:bg-[#21262d]"
-              >
-                Open workspace
-              </button>
-            </div>
-          </div>
+      <section id="access" className="border-y border-[#30363d] bg-[#161b22] px-5 py-14">
+        <div className="mx-auto grid max-w-5xl gap-8 sm:grid-cols-2">
+          <div><h2 className="text-2xl font-semibold">Web workspace</h2><p className="mt-2 text-[#abb8c4]">Manage a shared ledger, settle invoices, ask financial questions and export reports.</p>
+            <button onClick={onLaunchApp} className="mt-5 rounded-lg bg-[#238636] px-4 py-2 font-semibold text-white">Open workspace</button></div>
+          <div><h2 className="text-2xl font-semibold">Android app</h2><p className="mt-2 text-[#abb8c4]">Keep records offline or connect a cloud workspace to your FinSight API.</p>
+            <a className="mt-5 inline-block rounded-lg border border-[#52675b] px-4 py-2 font-semibold text-white" href="https://github.com/durveshk01/finsight-ai/releases">View Android releases</a></div>
         </div>
       </section>
 
@@ -733,7 +660,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
               <a href="#forecasting" className="hover:text-white">Forecasting</a>
               <a href="#mobile" className="hover:text-white">Android</a>
               <a href="#security" className="hover:text-white">Security</a>
-              <a href="#pricing" className="hover:text-white">Pricing</a>
+              <a href="#access" className="hover:text-white">Get the app</a>
             </div>
             <div>&copy; {new Date().getFullYear()} FinSight AI Platform. All rights reserved.</div>
           </div>

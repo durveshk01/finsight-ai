@@ -31,6 +31,20 @@ def test_database_schema_uses_a_validated_postgres_search_path(monkeypatch):
         raise AssertionError("Unsafe schema identifier was accepted")
 
 
+def test_migrations_use_the_direct_connection_when_a_pooler_is_configured(tmp_path, monkeypatch):
+    pooled_path = tmp_path / "pooled.db"
+    direct_url = f"sqlite:///{(tmp_path / 'direct.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{pooled_path.as_posix()}")
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", direct_url)
+    migrate_database()
+    assert not pooled_path.exists()
+    direct = create_engine(direct_url)
+    try:
+        assert inspect(direct).has_table("revoked_sessions")
+    finally:
+        direct.dispose()
+
+
 def test_application_migrates_a_fresh_database_and_is_idempotent(tmp_path, monkeypatch):
     db_path = (tmp_path / "fresh.db").as_posix()
     database_url = f"sqlite:///{db_path}"
@@ -50,7 +64,8 @@ def test_application_migrates_a_fresh_database_and_is_idempotent(tmp_path, monke
         assert required_tables.issubset(set(inspect(engine).get_table_names()))
         with engine.connect() as connection:
             revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
-        assert revision == "0003_mobile_sync"
+        assert revision == "0004_revoked_sessions"
+        assert inspect(engine).has_table("revoked_sessions")
         assert {"account_id", "to_account_id", "category_id"}.issubset({column["name"] for column in inspect(engine).get_columns("transactions")})
         assert {"ack_json", "request_hash", "seq_num"}.issubset({column["name"] for column in inspect(engine).get_columns("sync_changes")})
         assert {constraint["name"] for constraint in inspect(engine).get_unique_constraints("sync_changes")} == {"uq_sync_changes_business_seq", "uq_sync_changes_business_mutation"}
@@ -106,7 +121,7 @@ def test_application_adopts_unversioned_legacy_database_without_losing_transacti
     engine = create_engine(database_url)
     try:
         with engine.connect() as connection:
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0003_mobile_sync"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0004_revoked_sessions"
             row = connection.execute(text(
                 "SELECT t.amount, t.category_id, c.name FROM transactions t "
                 "JOIN transaction_categories c ON c.id = t.category_id WHERE t.id = 1"

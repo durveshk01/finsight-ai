@@ -4,10 +4,11 @@ import csv
 import io
 import json
 import hashlib
+import os
 from calendar import monthrange
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
+from typing import Literal
 
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
@@ -17,15 +18,19 @@ from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .statements import StatementError, csv_text, existing_import_keys, import_key, read_statement
 from .database import get_db
+from .ledger import (current_cash as ledger_cash, month_start as _month_start, monthly_activity as _monthly,
+                     operating_totals, outstanding, outstanding_totals)
+from .assistant import Answer, Question, answer_question
 from .forecasting import forecast_daily
 from .models import (Account, AuditLog, Business, BusinessMember, FinancialForecast, FinancialInsight, FinancialScenario,
                      ForecastJob, ForecastMetric, ForecastRun, Invoice, Notification, Payable, Payment, Receivable,
                      RecurringTransaction, ReportRun, ScenarioAssumption, SyncChange, Transaction, TransactionCategory, User)
 from .schemas import (AccountIn, AuthIn, BulkTransactionIn, BusinessIn, BusinessMemberIn, BusinessMemberRoleIn, BusinessOut, CategoryIn,
-                      ForecastGenerateIn, InvoiceIn, InvoicePaymentIn,
+                      ForecastGenerateIn, InvoiceIn, InvoicePaymentIn, ProfileIn, RecurringPatch,
                       RecurringTransactionIn, RegisterIn, ReportIn, ScenarioIn, SyncMutation, SyncPullIn, SyncPushIn, TransactionIn, TransactionOut, UserOut)
-from .security import create_token, current_user, hash_password, user_business, verify_password
+from .security import create_token, current_user, hash_password, sign_out, user_business, verify_password
 
 router = APIRouter(prefix="/api")
 
@@ -120,13 +125,6 @@ def _invoice_out(row: Invoice) -> dict:
             "currency": row.currency, "category": row.category, "account_id": row.account_id,
             "status": status, "description": row.description,
             "created_at": row.created_at.isoformat() if row.created_at else None}
-
-
-def _month_start(months: int) -> date:
-    today = date.today()
-    month_index = today.year * 12 + today.month - 1 - max(months - 1, 0)
-    year, zero_based_month = divmod(month_index, 12)
-    return date(year, zero_based_month + 1, 1)
 
 
 def _transactions(db: Session, business: Business, start: date | None = None, end: date | None = None,
@@ -418,27 +416,12 @@ def _next_occurrence(value: date, frequency: str) -> date:
     return date(year, month + 1, day)
 
 
-def _monthly(db: Session, business: Business, months: int = 6, kind: str | None = None) -> list[dict]:
-    start_month = _month_start(months)
-    rows = _transactions(db, business, start_month, date.today())
-    totals: dict[str, dict[str, Decimal]] = {}
-    cur = start_month
-    for _ in range(months):
-        key = cur.strftime("%Y-%m")
-        totals[key] = {"income": Decimal("0"), "expense": Decimal("0")}
-        next_month = (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
-        cur = next_month
-    for row in rows:
-        key = row.date.strftime("%Y-%m")
-        if key in totals and row.kind in totals[key] and (kind is None or row.kind == kind):
-            totals[key][row.kind] += row.amount
-    return [{"month": key, "revenue": float(v["income"]), "expenses": float(v["expense"]),
-             "net_cash_flow": float(v["income"] - v["expense"])} for key, v in totals.items()]
-
-
 def _forecast_for(db: Session, business: Business, kind: str, horizon: int) -> dict:
-    rows = _transactions(db, business, end=date.today(), statuses=("completed",))
-    points = [(t.date, float(t.amount)) for t in rows if t.kind == kind]
+    daily = db.execute(select(Transaction.date, func.sum(Transaction.amount)).where(
+        Transaction.business_id == business.id, Transaction.kind == kind,
+        Transaction.status == "completed", Transaction.date.between(date.today() - timedelta(days=1094), date.today()),
+    ).group_by(Transaction.date).order_by(Transaction.date))
+    points = [(day, float(amount)) for day, amount in daily]
     return forecast_daily(points, horizon)
 
 
@@ -488,18 +471,14 @@ def _persist_forecast(db: Session, business: Business, target: str, result: dict
     return run
 
 
-def _current_cash(db: Session, business: Business) -> Decimal:
-    rows = _transactions(db, business, end=date.today())
-    net = sum((t.amount if t.kind == "income" else (-t.amount if t.kind == "expense" else Decimal("0")) for t in rows), Decimal("0"))
-    return _decimal(business.opening_cash + net)
-
-
 def _cash_projection(db: Session, business: Business, horizon: int = 90) -> dict:
     inc = _forecast_for(db, business, "income", horizon)
     out = _forecast_for(db, business, "expense", horizon)
     inflows = {p["date"]: p["value"] for p in inc["predictions"]}
     outflows = {p["date"]: p["value"] for p in out["predictions"]}
-    future = _transactions(db, business, statuses=("scheduled", "pending"))
+    pending, open_invoices = outstanding(db, business)
+    horizon_end = date.today() + timedelta(days=horizon)
+    future = [row for row in pending if row.date <= horizon_end]
     obligation_inflows: dict[str, float] = {}
     obligation_outflows: dict[str, float] = {}
     known_items: set[tuple[str, str, str, str]] = set()
@@ -509,21 +488,15 @@ def _cash_projection(db: Session, business: Business, horizon: int = 90) -> dict
         target = obligation_inflows if t.kind == "income" else obligation_outflows
         target[due_key] = target.get(due_key, 0.0) + float(t.amount)
         known_items.add((due_key, t.kind, str(_decimal(t.amount)), t.category.lower()))
-    known_references = {t.reference.strip().lower() for t in future if t.reference}
-    open_invoices = db.scalars(select(Invoice).where(Invoice.business_id == business.id, Invoice.status != "paid")).all()
     confirmed_invoice_count = 0
     for invoice in open_invoices:
         amount_due = _decimal(invoice.amount - invoice.amount_paid)
-        if amount_due <= 0:
-            continue
-        if invoice.invoice_number.strip().lower() in known_references:
+        if invoice.due_date > horizon_end:
             continue
         kind = "income" if invoice.direction == "receivable" else "expense"
         due = max(invoice.due_date, date.today() + timedelta(days=1))
         key = due.isoformat()
         duplicate_key = (key, kind, str(amount_due), invoice.category.lower())
-        if duplicate_key in known_items:
-            continue
         target = obligation_inflows if kind == "income" else obligation_outflows
         target[key] = target.get(key, 0.0) + float(amount_due)
         known_items.add(duplicate_key)
@@ -542,7 +515,7 @@ def _cash_projection(db: Session, business: Business, horizon: int = 90) -> dict
                 target[key] = target.get(key, 0.0) + float(item.amount)
                 recurring_occurrences += 1
             due = _next_occurrence(due, item.frequency)
-    balance = float(_current_cash(db, business))
+    balance = float(ledger_cash(db, business))
     current = balance
     lower_balance = balance
     upper_balance = balance
@@ -593,8 +566,8 @@ def _insights(db: Session, business: Business) -> list[dict]:
                     "period": f"{prev['month']}–{latest['month']}", "severity": "warning" if down else "positive",
                     "recommended_action": "Review sales pipeline and collections." if down else "Protect capacity and working capital as demand grows.",
                     "reference": "Completed income transactions grouped by calendar month."})
-    completed = _transactions(db, business, end=date.today())
-    recent = [t for t in completed if t.date >= date.today() - timedelta(days=90) and t.kind == "expense"]
+    completed = _transactions(db, business, start=date.today() - timedelta(days=89), end=date.today())
+    recent = [t for t in completed if t.kind == "expense"]
     total = sum((t.amount for t in recent), Decimal("0"))
     category_totals: dict[str, Decimal] = {}
     for t in recent:
@@ -606,8 +579,8 @@ def _insights(db: Session, business: Business) -> list[dict]:
             "supporting_figures": {"category": category, "amount": float(amount), "share_pct": round(share, 1)},
             "period": "Last 90 days", "severity": "warning" if share >= 45 else "info", "recommended_action": "Review this category for supplier or usage savings.",
             "reference": "Category share = category spend / all completed spend, trailing 90 days."})
-    current_30 = [t for t in completed if t.kind == "expense" and t.date >= date.today() - timedelta(days=30)]
-    prior_30 = [t for t in completed if t.kind == "expense" and date.today() - timedelta(days=60) <= t.date < date.today() - timedelta(days=30)]
+    current_30 = [t for t in completed if t.kind == "expense" and t.date >= date.today() - timedelta(days=29)]
+    prior_30 = [t for t in completed if t.kind == "expense" and date.today() - timedelta(days=59) <= t.date < date.today() - timedelta(days=29)]
     current_by_category: dict[str, Decimal] = {}
     prior_by_category: dict[str, Decimal] = {}
     for t in current_30:
@@ -629,17 +602,11 @@ def _insights(db: Session, business: Business) -> list[dict]:
         insights.append({"title": "Cash may fall below your reserve", "description": f"Projected balance is below the configured reserve by {business.currency} {s['amount_below_reserve']:,.0f} on {s['date']}.",
             "supporting_figures": s, "period": "Next 90 days", "severity": "critical", "recommended_action": "Accelerate collections, review discretionary spend, or arrange financing before the projected date.",
             "reference": "Daily cash projection uses historical forecast averages plus scheduled and pending transactions."})
-    week_end = date.today() + timedelta(days=7)
-    upcoming = [row for row in _transactions(db, business, start=date.today(), end=week_end,
-                                               statuses=("pending", "scheduled"))]
-    invoice_refs = {row.reference.strip().lower() for row in upcoming if row.reference}
-    open_invoices = db.scalars(select(Invoice).where(Invoice.business_id == business.id, Invoice.status != "paid")).all()
-    upcoming_invoices = [row for row in open_invoices if date.today() <= row.due_date <= week_end
-                         and row.invoice_number.strip().lower() not in invoice_refs]
-    due_receivables = sum((row.amount for row in upcoming if row.kind == "income"), Decimal("0")) + sum(
-        (row.amount - row.amount_paid for row in upcoming_invoices if row.direction == "receivable"), Decimal("0"))
-    due_payables = sum((row.amount for row in upcoming if row.kind == "expense"), Decimal("0")) + sum(
-        (row.amount - row.amount_paid for row in upcoming_invoices if row.direction == "payable"), Decimal("0"))
+    week_end = date.today() + timedelta(days=6)
+    pending, open_invoices = outstanding(db, business)
+    upcoming = [row for row in pending if date.today() <= row.date <= week_end]
+    upcoming_invoices = [row for row in open_invoices if date.today() <= row.due_date <= week_end]
+    due_receivables, due_payables = outstanding_totals(upcoming, upcoming_invoices)
     if due_receivables or due_payables:
         insights.append({"title": "Financial items due in the next 7 days",
             "description": f"{business.currency} {float(due_receivables):,.2f} in expected receipts and {business.currency} {float(due_payables):,.2f} in expected payments are scheduled.",
@@ -676,7 +643,11 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
         raise HTTPException(409, "An account with this email already exists")
     user = User(email=email, name=payload.name.strip(), password_hash=hash_password(payload.password))
     db.add(user)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "An account with this email already exists") from None
     business = Business(name=payload.business_name.strip(), currency=payload.currency.upper(), opening_cash=0, minimum_reserve=100000)
     db.add(business)
     db.flush()
@@ -698,6 +669,18 @@ def login(payload: AuthIn, db: Session = Depends(get_db)):
 
 @router.get("/auth/me", response_model=UserOut)
 def me(user: User = Depends(current_user)):
+    return user
+
+
+@router.post("/auth/logout", dependencies=[Depends(sign_out)])
+def logout():
+    return {"signed_out": True}
+
+
+@router.patch("/auth/me", response_model=UserOut)
+def update_profile(payload: ProfileIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    user.name = payload.name
+    db.commit()
     return user
 
 
@@ -835,26 +818,14 @@ def list_accounts(user: User = Depends(current_user), db: Session = Depends(get_
                   x_business_id: int | None = Header(default=None)):
     business = _business(user, db, x_business_id)
     accounts = db.scalars(select(Account).where(Account.business_id == business.id).order_by(Account.name)).all()
-    results = []
-    for account in accounts:
-        net_direct = db.scalar(select(func.coalesce(func.sum(Transaction.amount * case(
-            (Transaction.kind == "income", 1),
-            (Transaction.kind == "expense", -1),
-            else_=0)), 0)).where(
-                Transaction.business_id == business.id, Transaction.account_id == account.id,
-                 Transaction.status == "completed", Transaction.date <= date.today())) or 0
-        transfers_in = db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0)).where(
-            Transaction.business_id == business.id, Transaction.to_account_id == account.id,
-            Transaction.kind == "transfer", Transaction.status == "completed", Transaction.date <= date.today())) or 0
-        transfers_out = db.scalar(select(func.coalesce(func.sum(Transaction.amount), 0)).where(
-            Transaction.business_id == business.id, Transaction.account_id == account.id,
-            Transaction.kind == "transfer", Transaction.status == "completed", Transaction.date <= date.today())) or 0
-        current_bal = account.opening_balance + Decimal(str(net_direct)) + Decimal(str(transfers_in)) - Decimal(str(transfers_out))
-        results.append({"id": account.id, "name": account.name, "account_type": account.account_type,
-                        "currency": account.currency, "opening_balance": float(account.opening_balance),
-                        "current_balance": float(current_bal),
-                        "is_active": account.is_active})
-    return results
+    completed = (Transaction.business_id == business.id, Transaction.status == "completed", Transaction.date <= date.today())
+    signed_amount = case((Transaction.kind == "income", Transaction.amount), else_=-Transaction.amount)
+    direct = dict(db.execute(select(Transaction.account_id, func.sum(signed_amount)).where(
+        *completed, Transaction.account_id.is_not(None)).group_by(Transaction.account_id)).all())
+    incoming = dict(db.execute(select(Transaction.to_account_id, func.sum(Transaction.amount)).where(
+        *completed, Transaction.kind == "transfer").group_by(Transaction.to_account_id)).all())
+    return [{**_account_out(row), "current_balance": float(row.opening_balance + direct.get(row.id, 0) + incoming.get(row.id, 0))}
+            for row in accounts]
 
 
 @router.post("/accounts")
@@ -976,14 +947,18 @@ def record_invoice_payment(invoice_id: int, payload: InvoicePaymentIn, user: Use
     return result
 
 
-@router.get("/transactions")
-def list_transactions(user: User = Depends(current_user), db: Session = Depends(get_db),
-                      x_business_id: int | None = Header(default=None), search: str = "", kind: str | None = None,
-                      category: str | None = None, status: str | None = None, start: date | None = None, end: date | None = None,
-                      sort: str = "date", direction: str = "desc", page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=200)):
+def filtered_transactions(user: User = Depends(current_user), db: Session = Depends(get_db),
+                          x_business_id: int | None = Header(default=None), search: str = "",
+                          kind: Literal["income", "expense", "transfer"] | None = None, category: str | None = None,
+                          status: Literal["completed", "pending", "scheduled"] | None = None,
+                          start: date | None = None, end: date | None = None,
+                          sort: Literal["date", "amount", "category", "status", "id", "kind", "created_at"] = "date",
+                          direction: Literal["asc", "desc"] = "desc"):
     business = _business(user, db, x_business_id)
+    if start and end and start > end:
+        raise HTTPException(422, "Start must be on or before end")
     stmt = select(Transaction).where(Transaction.business_id == business.id)
-    if kind in ("income", "expense", "transfer"):
+    if kind:
         stmt = stmt.where(Transaction.kind == kind)
     if category:
         stmt = stmt.where(Transaction.category == category)
@@ -996,11 +971,36 @@ def list_transactions(user: User = Depends(current_user), db: Session = Depends(
     if search:
         needle = f"%{search[:100]}%"
         stmt = stmt.where(or_(Transaction.description.ilike(needle), Transaction.category.ilike(needle), Transaction.reference.ilike(needle)))
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    column = getattr(Transaction, sort, Transaction.date)
-    stmt = stmt.order_by(column.asc() if direction == "asc" else column.desc(), Transaction.id.desc()).offset((page - 1) * limit).limit(limit)
+    column = getattr(Transaction, sort)
+    return stmt.order_by(column.asc() if direction == "asc" else column.desc(), Transaction.id.desc())
+
+
+@router.get("/transactions")
+def list_transactions(stmt=Depends(filtered_transactions), db: Session = Depends(get_db),
+                      page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=200)):
+    total = db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+    stmt = stmt.offset((page - 1) * limit).limit(limit)
     return {"items": [_serialize_transaction(t) for t in db.scalars(stmt)], "total": total, "page": page, "limit": limit,
             "pages": (total + limit - 1) // limit}
+
+
+@router.get("/transactions/export.csv")
+def export_transactions(stmt=Depends(filtered_transactions), db: Session = Depends(get_db)):
+    columns = (Transaction.id, Transaction.date, Transaction.kind, Transaction.category, Transaction.amount,
+               Transaction.description, Transaction.payment_method, Transaction.status)
+    def chunks():
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["ID", "Date", "Kind", "Category", "Amount", "Description", "Payment Method", "Status"])
+        yield output.getvalue()
+        for batch in db.execute(stmt.with_only_columns(*columns).execution_options(yield_per=250)).partitions(250):
+            output.seek(0)
+            output.truncate()
+            writer.writerows([csv_text(value) for value in row] for row in batch)
+            yield output.getvalue()
+
+    return StreamingResponse(chunks(), media_type="text/csv",
+                             headers={"Content-Disposition": "attachment; filename=finsight-transactions.csv"})
 
 
 @router.post("/transactions")
@@ -1064,7 +1064,7 @@ def bulk_transactions(payload: BulkTransactionIn, user: User = Depends(current_u
         db.commit()
         return {"action": "delete", "affected": deleted_count, "skipped": skipped}
     elif payload.action == "update_category":
-        if not payload.category:
+        if not payload.category or len(payload.category.strip()) < 2:
             raise HTTPException(422, "Category must be provided for update_category action")
         updated_count = 0
         for r in rows:
@@ -1078,13 +1078,15 @@ def bulk_transactions(payload: BulkTransactionIn, user: User = Depends(current_u
     elif payload.action == "update_status":
         if not payload.status:
             raise HTTPException(422, "Status must be provided for update_status action")
+        if payload.status == "completed" and any(r.date > date.today() for r in rows):
+            raise HTTPException(422, "Use scheduled status for future transactions")
         updated_count = 0
         for r in rows:
             r.status = payload.status
             _audit(db, user, business, "update", "transaction", r.id, _serialize_transaction(r))
             updated_count += 1
         db.commit()
-        return {"action": "update_status", "affected": updated_count}
+        return {"action": "update_status", "affected": updated_count, "skipped": skipped}
 
 
 @router.get("/recurring")
@@ -1114,18 +1116,19 @@ def create_recurring(payload: RecurringTransactionIn, user: User = Depends(curre
 
 
 @router.patch("/recurring/{recurring_id}")
-def update_recurring(recurring_id: int, payload: dict, user: User = Depends(current_user), db: Session = Depends(get_db), x_business_id: int | None = Header(default=None)):
+def update_recurring(recurring_id: int, payload: RecurringPatch, user: User = Depends(current_user), db: Session = Depends(get_db), x_business_id: int | None = Header(default=None)):
     business = _business(user, db, x_business_id)
     _require_write_access(user, db, business)
     row = db.scalar(select(RecurringTransaction).where(RecurringTransaction.id == recurring_id, RecurringTransaction.business_id == business.id))
     if not row:
         raise HTTPException(404, "Recurring transaction not found")
-    if "enabled" in payload:
-        row.enabled = bool(payload["enabled"])
-    if "next_date" in payload:
-        row.next_date = date.fromisoformat(payload["next_date"])
-    if "end_date" in payload:
-        row.end_date = date.fromisoformat(payload["end_date"]) if payload["end_date"] else None
+    changes = payload.model_dump(exclude_unset=True)
+    for field, value in changes.items():
+        if field != "end_date" and value is None:
+            raise HTTPException(422, f"{field} cannot be empty")
+        setattr(row, field, value)
+    if row.end_date and row.end_date < row.next_date:
+        raise HTTPException(422, "End date must be on or after the first due date")
     _audit(db, user, business, "update", "recurring_transaction", row.id, {"enabled": row.enabled, "next_date": row.next_date.isoformat()})
     db.commit()
     return {"id": row.id, "enabled": row.enabled, "next_date": row.next_date.isoformat()}
@@ -1144,51 +1147,10 @@ def delete_recurring(recurring_id: int, user: User = Depends(current_user), db: 
     return {"deleted": True}
 
 
-def _read_upload(file: UploadFile, mapping: dict[str, str] | None = None) -> dict:
-    if not file.filename or Path(file.filename).suffix.lower() not in {".csv", ".xlsx", ".xls"}:
-        raise HTTPException(415, "Upload a CSV or Excel file")
-    raw = file.file.read(10 * 1024 * 1024 + 1)
-    if len(raw) > 10 * 1024 * 1024:
-        raise HTTPException(413, "File is larger than 10 MB")
-    try:
-        frame = pd.read_excel(io.BytesIO(raw)) if Path(file.filename).suffix.lower() != ".csv" else pd.read_csv(io.BytesIO(raw))
-    except Exception as exc:
-        raise HTTPException(400, f"Could not read file: {exc}") from exc
-    normalized = {str(c).strip().lower().replace(" ", "_"): c for c in frame.columns}
-    def col(*options):
-        return next((normalized[o] for o in options if o in normalized), None)
-    resolved = {"date": col("date", "transaction_date"), "amount": col("amount", "value"),
-                "kind": col("type", "kind"), "category": col("category"),
-                "description": col("description", "memo", "note")}
-    resolved.update(mapping or {})
-    for target, column in resolved.items():
-        if column and column not in frame.columns:
-            raise HTTPException(422, f"Mapped {target} column {column!r} does not exist in this file")
-    date_col, amount_col = resolved["date"], resolved["amount"]
-    kind_col, cat_col, desc_col = resolved["kind"], resolved["category"], resolved["description"]
-    if not date_col or not amount_col:
-        raise HTTPException(422, "Map date and amount to columns in the uploaded file")
-    rows, errors = [], []
-    for line, record in enumerate(frame.to_dict(orient="records"), start=2):
-        try:
-            when = pd.to_datetime(record[date_col], errors="raise").date()
-            amount = _decimal(record[amount_col])
-            if amount <= 0:
-                raise ValueError("amount must be greater than zero")
-            typ = str(record[kind_col]).lower().strip() if kind_col and pd.notna(record.get(kind_col)) else "expense"
-            typ = "income" if typ in ("income", "revenue", "credit", "inflow") else "expense"
-            category = str(record[cat_col]).strip() if cat_col and pd.notna(record.get(cat_col)) else ("Other Income" if typ == "income" else "Other Expenses")
-            rows.append({"date": when.isoformat(), "amount": str(amount), "kind": typ, "category": category,
-                         "description": str(record.get(desc_col, "") or "")[:240], "status": "completed", "payment_method": "Imported"})
-        except Exception as exc:
-            errors.append({"line": line, "error": str(exc)})
-    return {"rows": rows, "errors": errors, "valid_count": len(rows), "invalid_count": len(errors),
-            "columns": [str(column) for column in frame.columns], "mapping": resolved}
-
-
 @router.post("/transactions/import/preview")
 @router.post("/transactions/import")
-def preview_import(file: UploadFile = File(...), mapping: str | None = Form(default=None), user: User = Depends(current_user)):
+def preview_import(file: UploadFile = File(...), mapping: str | None = Form(default=None),
+                   allow_unmapped: bool = Form(default=False), user: User = Depends(current_user)):
     try:
         mapped_columns = json.loads(mapping) if mapping else None
     except json.JSONDecodeError as exc:
@@ -1197,33 +1159,47 @@ def preview_import(file: UploadFile = File(...), mapping: str | None = Form(defa
             key not in {"date", "amount", "kind", "category", "description"} or
             (value is not None and not isinstance(value, str)) for key, value in mapped_columns.items())):
         raise HTTPException(422, "Column mapping contains an unsupported field")
-    return _read_upload(file, mapped_columns)
+    try:
+        return read_statement(file.filename, file.file, mapped_columns, allow_unmapped)
+    except StatementError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from None
 
 
 @router.post("/transactions/import/confirm")
 def confirm_import(payload: dict, user: User = Depends(current_user), db: Session = Depends(get_db), x_business_id: int | None = Header(default=None)):
     business = _business(user, db, x_business_id)
     _require_write_access(user, db, business)
-    rows = payload.get("rows", [])
+    rows = payload.get("rows")
+    if not isinstance(rows, list):
+        raise HTTPException(422, "Supply an array of previewed rows")
     if len(rows) > 10000:
         raise HTTPException(413, "A single import is limited to 10,000 rows")
-    existing = {(t.date.isoformat(), t.kind, str(_decimal(t.amount)), t.category.lower()) for t in _transactions(db, business, statuses=("completed", "pending", "scheduled"))}
-    inserted, duplicates, errors = 0, 0, []
-    for idx, row in enumerate(rows, start=1):
+    candidates, errors = [], []
+    for idx, raw in enumerate(rows, start=1):
         try:
-            item = TransactionIn.model_validate(row)
-            key = (item.date.isoformat(), item.kind, str(item.amount.quantize(Decimal("0.01"))), item.category.lower())
-            if key in existing:
-                duplicates += 1
-                continue
-            existing.add(key)
-            _owned_account(db, business, item.account_id)
-            category = _ensure_category(db, business, item.kind, item.category)
-            db.add(Transaction(business_id=business.id, category_id=category.id, account_id=item.account_id,
-                               **item.model_dump(exclude={"account_id"})))
-            inserted += 1
-        except Exception as exc:
-            errors.append({"row": idx, "error": str(exc)})
+            item = TransactionIn.model_validate(raw)
+        except ValidationError as exc:
+            errors.append({"row": idx, "error": exc.errors()[0]["msg"]})
+            continue
+        candidates.append((idx, item))
+
+    existing = existing_import_keys(db, business.id, (item for _, item in candidates))
+
+    inserted, duplicates = 0, 0
+    for idx, item in candidates:
+        key = import_key(item)
+        if key in existing:
+            duplicates += 1
+            continue
+        try:
+            with db.begin_nested():
+                _save_transaction(db, user, business, item)
+        except HTTPException as exc:
+            errors.append({"row": idx, "error": exc.detail})
+            continue
+        existing.add(key)
+        inserted += 1
+    errors.sort(key=lambda entry: entry["row"])
     db.commit()
     return {"imported": inserted, "duplicates": duplicates, "errors": errors}
 
@@ -1253,7 +1229,6 @@ def overview(months: int = Query(6, ge=1, le=36),
              user: User = Depends(current_user), db: Session = Depends(get_db), x_business_id: int | None = Header(default=None)):
     business = _business(user, db, x_business_id)
     series = _monthly(db, business, months)
-    all_rows = _transactions(db, business, end=date.today())
     now = date.today()
 
     if preset == "today":
@@ -1286,37 +1261,38 @@ def overview(months: int = Query(6, ge=1, le=36),
         period_start = _month_start(months)
         period_end = now
 
-    selected = [t for t in all_rows if period_start <= t.date <= period_end]
-    rev = sum((t.amount for t in selected if t.kind == "income"), Decimal("0"))
-    exp = sum((t.amount for t in selected if t.kind == "expense"), Decimal("0"))
-    cash = _current_cash(db, business)
+    if (start is None) != (end is None) or period_start > period_end:
+        raise HTTPException(422, "Supply both dates with the start on or before the end")
+    category_totals: dict[str, dict[str, Decimal]] = {"income": {}, "expense": {}}
+    grouped = select(Transaction.kind, Transaction.category, func.sum(Transaction.amount)).where(
+        Transaction.business_id == business.id, Transaction.status == "completed",
+        Transaction.kind.in_(("income", "expense")), Transaction.date.between(period_start, min(period_end, now)),
+    ).group_by(Transaction.kind, Transaction.category)
+    for kind, category, amount in db.execute(grouped):
+        category_totals[kind][category] = amount
+    rev = sum(category_totals["income"].values(), Decimal("0"))
+    exp = sum(category_totals["expense"].values(), Decimal("0"))
+    cash = ledger_cash(db, business)
 
-    period_days = max(1, (period_end - period_start).days + 1)
-    prior_end = period_start - timedelta(days=1)
-    prior_start = prior_end - timedelta(days=period_days - 1)
-    prior_selected = [t for t in all_rows if prior_start <= t.date <= prior_end]
-    prior_rev = sum((t.amount for t in prior_selected if t.kind == "income"), Decimal("0"))
-    prior_exp = sum((t.amount for t in prior_selected if t.kind == "expense"), Decimal("0"))
+    period_days = (period_end - period_start).days + 1
+    prior_start = date.fromordinal(max(1, period_start.toordinal() - period_days))
+    prior = {} if period_start == date.min else operating_totals(
+        db, business, prior_start, min(now, period_start - timedelta(days=1)))
+    prior_rev, prior_exp = prior.get("income", Decimal("0")), prior.get("expense", Decimal("0"))
     prior_net = prior_rev - prior_exp
 
-    period_rev_growth = float((rev / prior_rev - 1) * 100) if prior_rev else (100.0 if rev > 0 else 0.0)
-    period_exp_growth = float((exp / prior_exp - 1) * 100) if prior_exp else (100.0 if exp > 0 else 0.0)
+    period_rev_growth = float((rev / prior_rev - 1) * 100) if prior_rev else None
+    period_exp_growth = float((exp / prior_exp - 1) * 100) if prior_exp else None
     period_net_growth = float((((rev - exp) - prior_net) / abs(prior_net)) * 100) if prior_net != 0 else None
 
-    recent90 = [t for t in all_rows if t.date >= now - timedelta(days=90)]
-    burn = (sum((t.amount for t in recent90 if t.kind == "expense"), Decimal("0")) - sum((t.amount for t in recent90 if t.kind == "income"), Decimal("0"))) / Decimal("90")
+    trailing = operating_totals(db, business, now - timedelta(days=89), now)
+    burn = (trailing.get("expense", Decimal("0")) - trailing.get("income", Decimal("0"))) / Decimal("90")
     runway = float(cash / burn) if burn > 0 else None
-    pending = _transactions(db, business, statuses=("pending", "scheduled"))
-    open_invoices = db.scalars(select(Invoice).where(Invoice.business_id == business.id, Invoice.status != "paid")).all()
-    receivables = sum((t.amount for t in pending if t.kind == "income"), Decimal("0")) + sum(
-        (row.amount - row.amount_paid for row in open_invoices if row.direction == "receivable"), Decimal("0"))
-    payables = sum((t.amount for t in pending if t.kind == "expense"), Decimal("0")) + sum(
-        (row.amount - row.amount_paid for row in open_invoices if row.direction == "payable"), Decimal("0"))
-    category_totals: dict[str, dict[str, Decimal]] = {"income": {}, "expense": {}}
-    for t in selected:
-        if t.kind in category_totals:
-            amounts = category_totals[t.kind]
-            amounts[t.category] = amounts.get(t.category, Decimal("0")) + t.amount
+    pending, open_invoices = outstanding(db, business)
+    receivables, payables = outstanding_totals(pending, open_invoices)
+    recent_entries = db.scalars(select(Transaction).where(
+        Transaction.business_id == business.id, Transaction.status == "completed", Transaction.date <= now,
+    ).order_by(Transaction.date.desc(), Transaction.id.desc()).limit(8))
 
     def category_shares(kind: str, total: Decimal) -> list[dict]:
         return [{"category": name, "amount": float(amount), "share_pct": float(amount / total * 100) if total else 0}
@@ -1324,32 +1300,30 @@ def overview(months: int = Query(6, ge=1, le=36),
 
     prev = series[-2] if len(series) > 1 else None
     last = series[-1] if series else None
-    growth = ((last["revenue"] / prev["revenue"] - 1) * 100) if prev and prev["revenue"] else 0
-    expenses_growth = ((last["expenses"] / prev["expenses"] - 1) * 100) if prev and prev["expenses"] else 0
-    known_invoice_refs = {t.reference.strip().lower() for t in pending if t.reference}
+    growth = ((last["revenue"] / prev["revenue"] - 1) * 100) if prev and prev["revenue"] else None
+    expenses_growth = ((last["expenses"] / prev["expenses"] - 1) * 100) if prev and prev["expenses"] else None
     invoice_obligations = [{"id": -row.id, "business_id": business.id,
                             "kind": "income" if row.direction == "receivable" else "expense",
                             "category": row.category, "amount": float(row.amount - row.amount_paid),
                             "date": row.due_date.isoformat(), "description": f"Invoice {row.invoice_number} · {row.counterparty}",
                             "payment_method": "Invoice", "status": "overdue" if row.due_date < now else "pending",
                             "reference": row.invoice_number, "account_id": row.account_id}
-                           for row in open_invoices if row.amount > row.amount_paid
-                           and row.invoice_number.strip().lower() not in known_invoice_refs]
+                           for row in open_invoices]
     upcoming_items = [_serialize_transaction(row) for row in pending] + invoice_obligations
     return {"business": {"id": business.id, "name": business.name, "currency": business.currency, "is_demo": business.is_demo,
                           "minimum_reserve": str(business.minimum_reserve), "opening_cash": str(business.opening_cash)},
         "period": {"months": months, "start": period_start.isoformat(), "end": period_end.isoformat(), "preset": preset},
         "kpis": {"revenue": float(rev), "expenses": float(exp), "net_cash_flow": float(rev-exp), "current_cash": float(cash),
-                 "profit_margin_pct": None, "cash_margin_pct": float((rev-exp) / rev * 100) if rev else 0, "cash_runway_days": runway,
+                 "profit_margin_pct": None, "cash_margin_pct": float((rev-exp) / rev * 100) if rev else None, "cash_runway_days": runway,
                  "monthly_revenue_growth_pct": growth, "monthly_expense_growth_pct": expenses_growth,
                  "period_revenue_growth_pct": period_rev_growth, "period_expense_growth_pct": period_exp_growth,
                  "period_net_growth_pct": period_net_growth, "previous_period_revenue": float(prior_rev),
                  "previous_period_expenses": float(prior_exp), "previous_period_net_cash_flow": float(prior_net),
-                 "expense_to_revenue_pct": float(exp / rev * 100) if rev else 0, "accounts_receivable": float(receivables),
+                 "expense_to_revenue_pct": float(exp / rev * 100) if rev else None, "accounts_receivable": float(receivables),
                  "accounts_payable": float(payables), "working_capital": float(cash + receivables - payables),
                  "average_monthly_burn": float(max(Decimal("0"), burn) * Decimal("30"))},
         "monthly": series, "expense_categories": category_shares("expense", exp), "revenue_categories": category_shares("income", rev),
-        "recent_transactions": [_serialize_transaction(t) for t in sorted(all_rows, key=lambda r: (r.date, r.id), reverse=True)[:8]],
+        "recent_transactions": [_serialize_transaction(t) for t in recent_entries],
         "upcoming_obligations": sorted(upcoming_items, key=lambda item: item["date"])[:8], "insights": _insights(db, business)}
 
 
@@ -1608,36 +1582,37 @@ def cash_flow_analytics(user: User = Depends(current_user), db: Session = Depend
 def financial_risk(user: User = Depends(current_user), db: Session = Depends(get_db), x_business_id: int | None = Header(default=None)):
     business = _business(user, db, x_business_id)
     monthly = _monthly(db, business, 6)
-    current_cash = float(_current_cash(db, business))
-    rows = _transactions(db, business, start=date.today() - timedelta(days=90), end=date.today())
-    income = sum(float(t.amount) for t in rows if t.kind == "income")
-    expenses = sum(float(t.amount) for t in rows if t.kind == "expense")
-    monthly_burn = max(0.0, (expenses - income) / 3)
-    coverage = current_cash / max(monthly_burn, 1.0)
+    current_cash = float(ledger_cash(db, business))
+    trailing = operating_totals(db, business, date.today() - timedelta(days=89), date.today())
+    net_spend = trailing.get("expense", Decimal("0")) - trailing.get("income", Decimal("0"))
+    monthly_burn = float(max(Decimal("0"), net_spend) / 3)
+    coverage = current_cash / monthly_burn if monthly_burn else None
     revenue_growth = ((monthly[-1]["revenue"] / monthly[-2]["revenue"] - 1) * 100
-                      if len(monthly) > 1 and monthly[-2]["revenue"] else 0.0)
+                      if len(monthly) > 1 and monthly[-2]["revenue"] else None)
     six_month_revenue = sum(x["revenue"] for x in monthly)
     six_month_expenses = sum(x["expenses"] for x in monthly)
-    cash_margin = (six_month_revenue - six_month_expenses) / six_month_revenue * 100 if six_month_revenue else 0.0
+    cash_margin = (six_month_revenue - six_month_expenses) / six_month_revenue * 100 if six_month_revenue else None
     cash = _cash_projection(db, business, 90)
-    deductions = {"cash_coverage": 30 if coverage < 1 else 16 if coverage < 2 else 0,
-                  "profitability": 30 if cash_margin < 0 else 15 if cash_margin < 10 else 0,
+    deductions = {"cash_coverage": 0 if coverage is None else 30 if coverage < 1 else 16 if coverage < 2 else 0,
+                  "profitability": 0 if cash_margin is None else 30 if cash_margin < 0 else 15 if cash_margin < 10 else 0,
                   "reserve_breach": 25 if cash["shortfall"] else 0,
-                  "revenue_decline": 15 if revenue_growth < -10 else 0}
+                  "revenue_decline": 15 if revenue_growth is not None and revenue_growth < -10 else 0}
     score = max(0, min(100, 100 - sum(deductions.values())))
-    return {"score": score, "category": "healthy" if score >= 80 else "monitor" if score >= 55 else "elevated_risk",
-            "indicators": {"cash_coverage_months": round(coverage, 2), "cash_margin_pct": round(cash_margin, 2),
-                           "reserve_breach": cash["shortfall"], "monthly_revenue_growth_pct": round(revenue_growth, 2)},
+    return {"score": score if six_month_revenue or six_month_expenses else None,
+            "category": "insufficient_data" if not (six_month_revenue or six_month_expenses) else "healthy" if score >= 80 else "monitor" if score >= 55 else "elevated_risk",
+            "indicators": {"cash_coverage_months": round(coverage, 2) if coverage is not None else None, "cash_margin_pct": round(cash_margin, 2) if cash_margin is not None else None,
+                           "reserve_breach": cash["shortfall"], "monthly_revenue_growth_pct": round(revenue_growth, 2) if revenue_growth is not None else None},
             "deductions": deductions, "methodology": "Starts at 100 and deducts the documented thresholds in deductions. This is an operational warning indicator, not a credit rating."}
 
 
 @router.post("/forecasts/train")
-def train_forecasts(user: User = Depends(current_user), db: Session = Depends(get_db), x_business_id: int | None = Header(default=None)):
+def train_forecasts(user: User = Depends(current_user), db: Session = Depends(get_db), x_business_id: int | None = Header(default=None),
+                    horizon: int = Query(30, ge=7, le=365)):
     business = _business(user, db, x_business_id)
     _require_write_access(user, db, business)
     results = {}
     for kind, label in (("income", "revenue"), ("expense", "expenses")):
-        result = _forecast_for(db, business, kind, 30)
+        result = _forecast_for(db, business, kind, horizon)
         _persist_forecast(db, business, label, result)
         results[label] = result
     db.commit()
@@ -1645,12 +1620,15 @@ def train_forecasts(user: User = Depends(current_user), db: Session = Depends(ge
 
 
 @router.post("/forecasts/train/async", status_code=202)
-def train_forecasts_async(user: User = Depends(current_user), db: Session = Depends(get_db), x_business_id: int | None = Header(default=None)):
+def train_forecasts_async(user: User = Depends(current_user), db: Session = Depends(get_db), x_business_id: int | None = Header(default=None),
+                          horizon: int = Query(30, ge=7, le=365)):
     business = _business(user, db, x_business_id)
     _require_write_access(user, db, business)
+    if not os.getenv("REDIS_URL"):
+        raise HTTPException(503, "Forecast worker is unavailable. Use synchronous training.")
     try:
         from .tasks import train_forecasts as forecast_task
-        task = forecast_task.delay(business.id)
+        task = forecast_task.apply_async(args=(business.id, horizon), retry=False)
     except Exception as exc:
         raise HTTPException(503, "Forecast worker is unavailable. Start Redis and the Celery worker, or use the synchronous train route.") from exc
     db.add(ForecastJob(task_id=task.id, business_id=business.id))
@@ -1670,7 +1648,7 @@ def forecast_task_status(task_id: str, user: User = Depends(current_user), db: S
         if result.ready() and result.successful():
             return {"task_id": task_id, "status": "completed", "result": result.result}
         if result.failed():
-            return {"task_id": task_id, "status": "failed", "error": str(result.result)}
+            return {"task_id": task_id, "status": "failed", "error": "Forecast training failed. Please retry."}
         return {"task_id": task_id, "status": result.state.lower()}
     except HTTPException:
         raise
@@ -1752,8 +1730,9 @@ def forecast_target(target: str, horizon: int = Query(30, ge=7, le=365), user: U
     business = _business(user, db, x_business_id)
     kind = "income" if target == "revenue" else "expense"
     result = _forecast_for(db, business, kind, horizon)
-    _persist_forecast(db, business, target, result)
-    db.commit()
+    if _membership_role(user, db, business) in {"owner", "admin", "accountant"}:
+        _persist_forecast(db, business, target, result)
+        db.commit()
     return result
 
 
@@ -1803,7 +1782,7 @@ def _simulate(db: Session, business: Business, values: dict, name: str) -> dict:
     loan_proceeds = _decimal(values.get("loan_proceeds", 0))
     horizon = int(values.get("horizon_months", 6))
     net = _decimal(revenue - expenses)
-    cash = _current_cash(db, business) + loan_proceeds
+    cash = ledger_cash(db, business) + loan_proceeds
     closing = _decimal(cash + net * horizon - one_time)
     burn = expenses - revenue
     runway = float(cash / burn * 30) if burn > 0 else None
@@ -1842,6 +1821,12 @@ def _scenario_comparison(db: Session, business: Business) -> list[dict]:
     saved = db.scalars(select(FinancialScenario).where(FinancialScenario.business_id == business.id).order_by(FinancialScenario.created_at.desc())).all()
     results.extend(_simulate(db, business, json.loads(row.assumptions), row.name) for row in saved)
     return results
+
+
+@router.post("/assistant/query", response_model=Answer)
+def query_assistant(payload: Question, user: User = Depends(current_user), db: Session = Depends(get_db),
+                    x_business_id: int | None = Header(default=None)):
+    return answer_question(db, _business(user, db, x_business_id), payload.text, date.today())
 
 
 @router.get("/insights")
@@ -1926,14 +1911,12 @@ def generate_report(payload: ReportIn, user: User = Depends(current_user), db: S
     revenue = sum((row.amount for row in completed if row.kind == "income"), Decimal("0"))
     expenses = sum((row.amount for row in completed if row.kind == "expense"), Decimal("0"))
     net_cash_flow = revenue - expenses
-    current_cash = _current_cash(db, business)
-    receivables = sum((row.amount for row in pending if row.kind == "income"), Decimal("0"))
-    payables = sum((row.amount for row in pending if row.kind == "expense"), Decimal("0"))
-    recent90 = _transactions(db, business, today - timedelta(days=90), today)
-    burn = (sum((row.amount for row in recent90 if row.kind == "expense"), Decimal("0"))
-            - sum((row.amount for row in recent90 if row.kind == "income"), Decimal("0"))) / Decimal("90")
+    current_cash = ledger_cash(db, business)
+    receivables, payables = outstanding_totals(*outstanding(db, business))
+    trailing = operating_totals(db, business, today - timedelta(days=89), today)
+    burn = (trailing.get("expense", Decimal("0")) - trailing.get("income", Decimal("0"))) / Decimal("90")
     runway_days = float(current_cash / burn) if burn > 0 else None
-    cash_margin = float(net_cash_flow / revenue * 100) if revenue else 0.0
+    cash_margin = float(net_cash_flow / revenue * 100) if revenue else None
     categories: dict[str, Decimal] = {}
     for row in completed:
         if row.kind == "expense":
@@ -1958,7 +1941,9 @@ def generate_report(payload: ReportIn, user: User = Depends(current_user), db: S
         writer = csv.DictWriter(text, fieldnames=["Date", "Type", "Category", "Description", "Amount", "Status", "Payment method"])
         writer.writeheader()
         for t in rows:
-            writer.writerow({"Date": t.date.isoformat(), "Type": t.kind, "Category": t.category, "Description": t.description, "Amount": str(t.amount), "Status": t.status, "Payment method": t.payment_method})
+            record = {"Date": t.date.isoformat(), "Type": t.kind, "Category": t.category, "Description": t.description,
+                      "Amount": str(t.amount), "Status": t.status, "Payment method": t.payment_method}
+            writer.writerow({k: csv_text(v) for k, v in record.items()})
         output.write(text.getvalue().encode("utf-8-sig"))
         mime, extension = "text/csv", "csv"
     elif fmt == "xlsx":
@@ -1972,7 +1957,7 @@ def generate_report(payload: ReportIn, user: User = Depends(current_user), db: S
             {"Metric": "Period start", "Value": start.isoformat()}, {"Metric": "Period end", "Value": today.isoformat()},
             {"Metric": "Currency", "Value": currency_code}, {"Metric": "Revenue", "Value": float(revenue)},
             {"Metric": "Expenses", "Value": float(expenses)}, {"Metric": "Net cash flow", "Value": float(net_cash_flow)},
-            {"Metric": "Cash margin (%)", "Value": round(cash_margin, 2)}, {"Metric": "Current cash", "Value": float(current_cash)},
+            {"Metric": "Cash margin (%)", "Value": round(cash_margin, 2) if cash_margin is not None else "No revenue in period"}, {"Metric": "Current cash", "Value": float(current_cash)},
             {"Metric": "Accounts receivable", "Value": float(receivables)}, {"Metric": "Accounts payable", "Value": float(payables)},
             {"Metric": "Working capital", "Value": float(current_cash + receivables - payables)},
             {"Metric": "Cash runway (days)", "Value": round(runway_days, 1) if runway_days is not None else "No net burn"},
@@ -2009,6 +1994,11 @@ def generate_report(payload: ReportIn, user: User = Depends(current_user), db: S
                           {"Assumption": "Forecast intervals use historical validation errors and are not guarantees."},
                           {"Assumption": "Cash margin is net cash flow divided by cash revenue; it is not accrual profit margin."}]).to_excel(writer, index=False, sheet_name="Methodology")
             worksheet = writer.sheets["Monthly summary"]
+            for sheet in writer.sheets.values():
+                for cells in sheet.iter_rows():
+                    for cell in cells:
+                        if cell.data_type == "f":
+                            cell.data_type = "s"
             if len(monthly_frame) > 0:
                 chart = LineChart()
                 chart.title = "Revenue and expenses"
@@ -2044,7 +2034,7 @@ def generate_report(payload: ReportIn, user: User = Depends(current_user), db: S
                  Paragraph(escape(f"Period: {start.isoformat()} to {today.isoformat()} · Currency: {currency_code}"), styles["Normal"]),
                  Spacer(1, 12), Paragraph("Financial KPIs", styles["Heading2"])]
         story.append(make_table([["Metric", "Value"], ["Revenue", amount_text(revenue)], ["Expenses", amount_text(expenses)],
-                                 ["Net cash flow", amount_text(net_cash_flow)], ["Cash margin", f"{cash_margin:.2f}%"],
+                                 ["Net cash flow", amount_text(net_cash_flow)], ["Cash margin", f"{cash_margin:.2f}%" if cash_margin is not None else "No revenue in period"],
                                  ["Current cash", amount_text(current_cash)], ["Accounts receivable", amount_text(receivables)],
                                  ["Accounts payable", amount_text(payables)], ["Working capital", amount_text(current_cash + receivables - payables)],
                                  ["Cash runway", f"{runway_days:.1f} days" if runway_days is not None else "No net burn"]]))
@@ -2114,8 +2104,3 @@ def generate_report(payload: ReportIn, user: User = Depends(current_user), db: S
                      period_months=months, file_name=file_name))
     db.commit()
     return StreamingResponse(output, media_type=mime, headers={"Content-Disposition": f"attachment; filename={file_name}"})
-
-
-@router.get("/health")
-def api_health():
-    return {"status": "ok", "service": "finsight-api"}

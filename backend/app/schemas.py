@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from .ledger import TransactionIn
+
 
 def clean_workspace_name(value: str) -> str:
     if len(value.strip()) < 2:
@@ -38,6 +40,12 @@ class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ProfileIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+
+    _clean_name = field_validator("name")(clean_workspace_name)
+
+
 class BusinessIn(BaseModel):
     name: str = Field(min_length=2, max_length=180)
     currency: str = Field(default="INR", min_length=3, max_length=3)
@@ -63,31 +71,10 @@ class BusinessMemberRoleIn(BaseModel):
     role: Literal["admin", "accountant", "viewer"]
 
 
-class TransactionIn(BaseModel):
-    kind: Literal["income", "expense", "transfer"]
-    category: str = Field(min_length=2, max_length=80)
-    amount: Decimal = Field(gt=0, max_digits=16, decimal_places=2)
-    date: date
-    description: str = Field(default="", max_length=240)
-    payment_method: str = Field(default="Bank transfer", max_length=48)
-    status: Literal["completed", "pending", "scheduled"] = "completed"
-    reference: str | None = Field(default=None, max_length=100)
-    account_id: int | None = None
-    to_account_id: int | None = None
-
-    @field_validator("category")
-    @classmethod
-    def clean_category(cls, value: str) -> str:
-        cleaned = value.strip()
-        if len(cleaned) < 2:
-            raise ValueError("category must contain at least two non-space characters")
-        return cleaned
-
-
 class BulkTransactionIn(BaseModel):
     action: Literal["delete", "update_category", "update_status"]
     transaction_ids: list[int] = Field(min_length=1, max_length=500)
-    category: str | None = None
+    category: str | None = Field(default=None, min_length=2, max_length=80)
     status: Literal["completed", "pending", "scheduled"] | None = None
 
 
@@ -125,6 +112,13 @@ class RecurringTransactionIn(BaseModel):
     end_date: date | None = None
     description: str = Field(default="", max_length=240)
     payment_method: str = Field(default="Bank transfer", max_length=48)
+
+
+class RecurringPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = None
+    next_date: date | None = None
+    end_date: date | None = None
 
 
 class AccountIn(BaseModel):

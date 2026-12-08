@@ -9,6 +9,11 @@ from app.database import get_db
 from app.main import app
 
 
+@pytest.fixture(autouse=True)
+def isolate_migration_connection(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL_UNPOOLED", raising=False)
+
+
 @pytest.fixture()
 def client(monkeypatch, tmp_path) -> Generator[TestClient, None, None]:
     monkeypatch.setenv("SEED_DEMO", "false")

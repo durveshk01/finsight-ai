@@ -6,7 +6,7 @@ from app.database import Base, database_url_for_schema
 from app import models  # noqa: F401
 
 config = context.config
-database_url = os.getenv("DATABASE_URL")
+database_url = os.getenv("DATABASE_URL_UNPOOLED") or os.getenv("DATABASE_URL")
 if database_url:
     config.set_main_option("sqlalchemy.url", database_url_for_schema(database_url).replace("%", "%%"))
 if config.config_file_name:

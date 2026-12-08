@@ -17,9 +17,11 @@ import {
   Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
 import { Button, CardTitle, Field, inputClass } from "@/components/ui";
-import { LandingPage } from "@/components/landing-page";
+import dynamic from "next/dynamic";
+import { WorkspaceQuestion, ProfileForm } from "@/components/workspace-question";
+const LandingPage = dynamic(() => import("./landing-page").then(module => module.LandingPage));
 import { DashboardCharts } from "@/components/dashboard-charts";
-import { InvoicesManager } from "@/components/invoices-manager";
+const InvoicesManager = dynamic(() => import("./invoices-manager").then(module => module.InvoicesManager));
 
 const API = process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "") || (process.env.NODE_ENV !== "production" ? "http://localhost:8000" : "");
 const demoEnabled = process.env.NEXT_PUBLIC_DEMO_ENABLED === "true" ||
@@ -63,14 +65,14 @@ type Overview = {
   insights: Insight[];
 };
 type Insight = { title: string; description: string; supporting_figures: Record<string, unknown>; period: string; severity: string; recommended_action: string; reference: string };
-type Forecast = { selected_model: string; status?: string; training_start: string | null; training_end: string | null; metrics: { model: string; mae: number; rmse: number; mape: number | null; wape: number | null; selected: boolean }[]; predictions: { date: string; value: number; lower: number; upper: number }[] };
+type Forecast = { validation_folds?: number; selected_model: string; status?: string; training_start: string | null; training_end: string | null; metrics: { model: string; mae: number; rmse: number; mape: number | null; wape: number | null; selected: boolean }[]; predictions: { date: string; value: number; lower: number; upper: number }[] };
 type CashDay = { date: string; inflows: number; outflows: number; balance: number; lower_balance: number; upper_balance: number };
 type Cashflow = { opening_balance: number; minimum_reserve: number; minimum_expected_balance: number; shortfall: { date: string; amount_below_reserve: number } | null; days: CashDay[]; revenue_model: string; expense_model: string; confirmed_obligations: number; recurring_occurrences: number };
 type Scenario = { id?: number; name: string; assumptions?: Record<string, number>; monthly_revenue?: number; monthly_expenses?: number; monthly_net_cash_flow?: number; closing_cash?: number; cash_runway_days?: number | null; risk?: string; horizon_months?: number };
 type ImportField = "date" | "amount" | "kind" | "category" | "description";
-type ImportPreview = { rows: Record<string, unknown>[]; errors: { line: number; error: string }[]; valid_count: number; invalid_count: number; columns: string[]; mapping: Partial<Record<ImportField, string | null>> };
+type ImportPreview = { mapping_required?: boolean; rows: Record<string, unknown>[]; errors: { line: number; error: string }[]; valid_count: number; invalid_count: number; columns: string[]; mapping: Partial<Record<ImportField, string | null>> };
 type ImportResult = { imported: number; duplicates: number; errors: { row: number; error: string }[] };
-type RiskSnapshot = { score: number; category: string; indicators: { cash_coverage_months: number; cash_margin_pct: number; reserve_breach: { date: string; amount_below_reserve: number } | null; monthly_revenue_growth_pct: number }; deductions: Record<string, number>; methodology: string };
+type RiskSnapshot = { score: number | null; category: string; indicators: { cash_coverage_months: number | null; cash_margin_pct: number | null; reserve_breach: { date: string; amount_below_reserve: number } | null; monthly_revenue_growth_pct: number | null }; deductions: Record<string, number>; methodology: string };
 type Recurring = { id: number; kind: "income" | "expense"; category: string; amount: number; frequency: "weekly" | "monthly" | "quarterly"; next_date: string; end_date: string | null; description: string; payment_method: string; enabled: boolean };
 type ScenarioInput = { revenue_change_pct: number; expense_change_pct: number; one_time_cost: number; new_monthly_revenue: number; marketing_reduction_pct: number; salary_increase_pct: number; inventory_increase_pct: number; new_hire_monthly_cost: number; campaign_monthly_cost: number; additional_loan_payment: number; loan_proceeds: number; capital_investment: number; horizon_months: number };
 type ReportRecord = { id: number; report_type: string; format: string; period_months: number; file_name: string; generated_at: string | null };
@@ -127,7 +129,7 @@ async function readResponse(response: Response) {
   return response.status === 204 ? null : response.json();
 }
 
-type Session = { token: string; businessId: number | null };
+type Session = { token: string; businessId: number | null; notice?: string };
 const signedOut: Session = { token: "", businessId: null };
 
 export default function Dashboard() {
@@ -162,7 +164,7 @@ export default function Dashboard() {
   return <Workspace key={`${session.token}:${session.businessId}`} {...session} changeSession={changeSession} />;
 }
 
-function Workspace({ token, businessId, changeSession }: Session & { changeSession: (next: Session) => void }) {
+function Workspace({ token, businessId, notice, changeSession }: Session & { changeSession: (next: Session) => void }) {
   const [user, setUser] = useState<User | null>(null);
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [active, setActive] = useState("overview");
@@ -196,12 +198,18 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
-  const [theme, setTheme] = useState("light");
+  const [theme, setTheme] = useState("dark");
   const [mobileMenu, setMobileMenu] = useState(false);
   const [scenarioInput, setScenarioInput] = useState<ScenarioInput>({ revenue_change_pct: 10, expense_change_pct: 0, one_time_cost: 0, new_monthly_revenue: 0, marketing_reduction_pct: 0, salary_increase_pct: 0, inventory_increase_pct: 0, new_hire_monthly_cost: 0, campaign_monthly_cost: 0, additional_loan_payment: 0, loan_proceeds: 0, capital_investment: 0, horizon_months: 6 });
   const [scenarioResult, setScenarioResult] = useState<Scenario | null>(null);
   const [settingsForm, setSettingsForm] = useState({ name: "", currency: "INR", minimum_reserve: "", opening_cash: "" });
   const [showLanding, setShowLanding] = useState(false);
+  useEffect(() => {
+    if (!mobileMenu) return;
+    const dismiss = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileMenu(false); };
+    window.addEventListener("keydown", dismiss);
+    return () => window.removeEventListener("keydown", dismiss);
+  }, [mobileMenu]);
   const [syncStatus, setSyncStatus] = useState<number | null>(null);
 
   const business = businesses.find((item) => item.id === businessId) ?? businesses[0];
@@ -213,13 +221,17 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
     if (token) headers.set("Authorization", `Bearer ${token}`);
     if (businessId) headers.set("X-Business-Id", String(businessId));
     if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
-    return fetch(`${API}${path}`, { ...init, headers });
-  }, [token, businessId]);
+    const timeout = AbortSignal.timeout(path.startsWith("/api/forecasts") || path.startsWith("/api/reports") ? 120_000 : 60_000);
+    const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    const response = await fetch(`${API}${path}`, { ...init, signal, headers, cache: "no-store" });
+    if (response.status === 401 && token) changeSession(signedOut);
+    return response;
+  }, [token, businessId, changeSession]);
   const api = useCallback(async (path: string, init?: RequestInit) => readResponse(await request(path, init)), [request]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const savedTheme = localStorage.getItem("finsight-theme") ?? "light";
+      const savedTheme = localStorage.getItem("finsight-theme") ?? "dark";
       setTheme(savedTheme);
       document.documentElement.classList.toggle("dark", savedTheme === "dark");
     }, 0);
@@ -238,9 +250,6 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
       if (!selected) { setError("Your account does not have a business workspace yet."); return; }
     } catch (e) {
       setError(messageFrom(e));
-      if (e instanceof ApiError && e.status === 401) {
-        changeSession(signedOut);
-      }
     }
     finally { setLoading(false); }
   }, [api, businessId, token, changeSession]);
@@ -265,39 +274,49 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
     }
   }, [api, businessId, token]);
 
+  const overviewRequest = useRef<AbortController | null>(null);
   const loadOverview = useCallback(async () => {
     if (!token || !businessId) return;
+    overviewRequest.current?.abort();
+    const controller = new AbortController();
+    overviewRequest.current = controller;
     setLoading(true); setError("");
     try {
       let url = `/api/analytics/overview?months=${period}`;
       if (presetFilter && presetFilter !== "all") {
         url += `&preset=${presetFilter}`;
       }
-      const result = await api(url) as Overview;
+      const result = await api(url, { signal: controller.signal }) as Overview;
+      if (controller.signal.aborted) return;
       setOverview(result);
       setInsights(result.insights ?? []);
       setSettingsForm({ name: result.business.name, currency: result.business.currency, minimum_reserve: result.business.minimum_reserve, opening_cash: result.business.opening_cash });
       void loadSyncStatus();
       void loadAccounts();
-    } catch (e) { setError(messageFrom(e)); }
-    finally { setLoading(false); }
+    } catch (e) { if (!controller.signal.aborted) setError(messageFrom(e)); }
+    finally { if (!controller.signal.aborted) setLoading(false); }
   }, [api, businessId, period, presetFilter, token, loadSyncStatus, loadAccounts]);
 
-  useEffect(() => { const timer = window.setTimeout(() => { void loadOverview(); }, 0); return () => window.clearTimeout(timer); }, [loadOverview]);
+  useEffect(() => { const timer = window.setTimeout(() => { void loadOverview(); }, 0); return () => { window.clearTimeout(timer); overviewRequest.current?.abort(); }; }, [loadOverview]);
+
+  const filters = new URLSearchParams({ sort, direction });
+  if (search.trim()) filters.set("search", search.trim());
+  if (kindFilter) filters.set("kind", kindFilter);
+  if (categoryFilter) filters.set("category", categoryFilter);
+  if (dateStart) filters.set("start", dateStart);
+  if (dateEnd) filters.set("end", dateEnd);
+  const filterQuery = filters.toString();
 
   const loadTransactions = useCallback(async (signal?: AbortSignal) => {
     if (!token || !businessId) return;
-    const params = new URLSearchParams({ page: String(transactionPage), limit: "100", sort, direction });
-    if (search.trim()) params.set("search", search.trim());
-    if (kindFilter) params.set("kind", kindFilter);
-    if (categoryFilter) params.set("category", categoryFilter);
-    if (dateStart) params.set("start", dateStart);
-    if (dateEnd) params.set("end", dateEnd);
+    const params = new URLSearchParams(filterQuery);
+    params.set("page", String(transactionPage));
+    params.set("limit", "100");
     try {
       const result = await api(`/api/transactions?${params}`, { signal }) as { items: Transaction[]; total: number; pages: number };
       if (!signal?.aborted) { setTransactions(result.items); setTransactionTotal(result.total); setTransactionPages(result.pages); }
     } catch (e) { if (!signal?.aborted) setError(messageFrom(e)); }
-  }, [api, businessId, categoryFilter, dateEnd, dateStart, direction, kindFilter, search, sort, token, transactionPage]);
+  }, [api, businessId, filterQuery, token, transactionPage]);
 
   useEffect(() => {
     if (active !== "transactions") return;
@@ -347,7 +366,7 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
   const handleLogin = async (email: string, password: string) => {
     setLoading(true); setError("");
     try {
-      const result = await readResponse(await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) })) as { access_token: string; user: User; businesses: Business[] };
+      const result = await readResponse(await fetch(`${API}/api/auth/login`, { method: "POST", signal: AbortSignal.timeout(20_000), headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) })) as { access_token: string; user: User; businesses: Business[] };
       changeSession({ token: result.access_token, businessId: result.businesses[0]?.id ?? null });
     } catch (e) { setError(messageFrom(e)); }
     finally { setLoading(false); }
@@ -356,16 +375,28 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
   const handleRegister = async (name: string, email: string, password: string, businessName: string, currencyCode: string) => {
     setLoading(true); setError("");
     try {
-      const response = await readResponse(await fetch(`${API}/api/auth/register`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, email, password, business_name: businessName, currency: currencyCode }) })) as { access_token: string; user: User; business: Business };
+      const response = await readResponse(await fetch(`${API}/api/auth/register`, { method: "POST", signal: AbortSignal.timeout(20_000), headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, email, password, business_name: businessName, currency: currencyCode }) })) as { access_token: string; user: User; business: Business };
       changeSession({ token: response.access_token, businessId: response.business.id });
     } catch (e) { setError(messageFrom(e)); }
     finally { setLoading(false); }
   };
 
-  const logout = () => changeSession(signedOut);
+  const logout = async () => {
+    try {
+      await api("/api/auth/logout", { method: "POST", signal: AbortSignal.timeout(3500) });
+      changeSession(signedOut);
+    } catch {
+      changeSession({ ...signedOut, notice: "Signed out on this device. The server could not confirm revocation of the expiring session." });
+    }
+  };
   const selectBusiness = (id: number) => changeSession({ token, businessId: id });
   const toggleTheme = () => { const value = theme === "light" ? "dark" : "light"; setTheme(value); localStorage.setItem("finsight-theme", value); document.documentElement.classList.toggle("dark", value === "dark"); };
   const refreshAll = async () => { await loadOverview(); await loadTransactions(); };
+  const exportTransactions = async () => {
+    const response = await request(`/api/transactions/export.csv?${filterQuery}`);
+    if (!response.ok) await readResponse(response);
+    return response.blob();
+  };
   const startAdd = () => { setEditing(null); setModalOpen(true); };
   const startEdit = (row: Transaction) => { setEditing(row.id); setModalOpen(true); };
   const deleteTransaction = async (id: number) => {
@@ -396,14 +427,14 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
         onRegister={handleRegister}
         onShowLanding={() => setShowLanding(true)}
         loading={loading}
-        error={error}
+        error={error || notice || ""}
       />
     );
   }
 
   return <div className={`min-h-screen bg-[var(--background)] text-[var(--foreground)] ${theme === "dark" ? "dark" : ""}`}>
     {mobileMenu && <button aria-label="Close navigation" onClick={() => setMobileMenu(false)} className="fixed inset-0 z-30 bg-black/30 lg:hidden" />}
-    <aside className={`fixed inset-y-0 left-0 z-40 flex w-[258px] flex-col border-r border-[var(--line)] bg-[var(--surface)] transition-transform lg:translate-x-0 ${mobileMenu ? "translate-x-0" : "-translate-x-full"}`}>
+    <aside className={`fixed inset-y-0 left-0 z-40 flex w-[258px] flex-col border-r border-[var(--line)] bg-[var(--surface)] transition-transform lg:visible lg:translate-x-0 ${mobileMenu ? "visible translate-x-0" : "invisible -translate-x-full"}`}>
       <div className="flex h-[76px] items-center gap-3 border-b border-[var(--line)] px-6">
         <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#e8f4ed] text-[#147354]"><Activity size={19} strokeWidth={2.5} /></div>
         <div><div className="text-[15px] font-bold tracking-[-.04em]">FinSight<span className="text-[#187a57]"> AI</span></div><div className="text-[10px] font-medium uppercase tracking-[.16em] text-[var(--muted)]">Financial intelligence</div></div>
@@ -421,7 +452,7 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
       <nav className="thin-scrollbar flex-1 overflow-y-auto px-3 py-5">
         {navSections.map((section) => <div key={section.title} className="mb-7">
           <div className="mb-2 px-3 text-[10px] font-bold tracking-[.14em] text-[#9aa79f]">{section.title}</div>
-          <div className="grid gap-1">{section.items.map((item) => { const Icon = item.icon; const selected = item.id === active; return <button key={item.id} onClick={() => { setActive(item.id); setMobileMenu(false); setError(""); }} className={`flex h-10 items-center gap-3 rounded-lg px-3 text-left text-[13px] font-medium transition ${selected ? "bg-[#edf6f0] text-[#146747] dark:bg-[#233b2e] dark:text-[#a5d3b5]" : "text-[#67756d] hover:bg-[var(--background)] hover:text-[var(--foreground)]"}`}><Icon size={17} strokeWidth={selected ? 2.2 : 1.8} />{item.label}{item.id === "notifications" && unread > 0 && <span className="ml-auto rounded-full bg-[#e95145] px-1.5 py-0.5 text-[10px] font-bold text-white">{unread}</span>}</button>; })}</div>
+          <div className="grid gap-1">{section.items.map((item) => { const Icon = item.icon; const selected = item.id === active; return <button key={item.id} aria-current={selected ? "page" : undefined} onClick={() => { setActive(item.id); setMobileMenu(false); setError(""); }} className={`flex h-10 items-center gap-3 rounded-lg px-3 text-left text-[13px] font-medium transition ${selected ? "bg-[#edf6f0] text-[#146747] dark:bg-[#233b2e] dark:text-[#a5d3b5]" : "text-[var(--muted)] hover:bg-[var(--background)] hover:text-[var(--foreground)]"}`}><Icon size={17} strokeWidth={selected ? 2.2 : 1.8} />{item.label}{item.id === "notifications" && unread > 0 && <span className="ml-auto rounded-full bg-[#e95145] px-1.5 py-0.5 text-[10px] font-bold text-white">{unread}</span>}</button>; })}</div>
         </div>)}
 
         <div className="mb-3 px-3">
@@ -441,22 +472,29 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
 
     <div className="min-h-screen lg:pl-[258px]">
       <header className="sticky top-0 z-20 flex h-[76px] items-center justify-between border-b border-[var(--line)] bg-[var(--surface)]/95 px-4 backdrop-blur sm:px-7 lg:px-9">
-        <div className="flex items-center gap-3"><button onClick={() => setMobileMenu(true)} className="rounded-md p-1.5 text-[var(--muted)] lg:hidden" aria-label="Open navigation"><Menu size={19} /></button><div><div className="text-[15px] font-semibold tracking-[-.02em]">{activeTitle}</div><div className="mt-0.5 text-[11px] text-[var(--muted)]">{business?.name ?? "Your workspace"} <span className="px-1">·</span>{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</div></div></div>
+        <div className="flex items-center gap-3"><button onClick={() => setMobileMenu(true)} className="rounded-md p-1.5 text-[var(--muted)] lg:hidden" aria-label="Open navigation" aria-expanded={mobileMenu}><Menu size={19} /></button><div><div className="text-[15px] font-semibold tracking-[-.02em]">{activeTitle}</div><div className="mt-0.5 text-[11px] text-[var(--muted)]">{business?.name ?? "Your workspace"} <span className="px-1">·</span>{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</div></div></div>
         <div className="flex items-center gap-2 sm:gap-3">
           <span title={syncStatus === null ? "No confirmed sync status" : `Last reported workspace revision: ${syncStatus}`}
             className="hidden rounded-full border border-[var(--line)] px-2.5 py-1 text-[11px] font-medium text-[var(--muted)] xl:inline">
             {syncStatus === null ? "Sync status unavailable" : `Workspace revision ${syncStatus}`}
           </span>
 
+          <button onClick={toggleTheme} title="Toggle theme" className="rounded-lg border border-[var(--line)] p-2 text-[var(--muted)] hover:bg-[var(--background)]">{theme === "light" ? <Moon size={16} /> : <Sun size={16} />}</button>
+          <button onClick={() => setActive("notifications")} aria-label="Notifications" className="relative rounded-lg border border-[var(--line)] p-2 text-[var(--muted)] hover:bg-[var(--background)]"><Bell size={16} />{unread > 0 && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface)] bg-[#e95145]" />}</button>
+          <Button onClick={startAdd} className="hidden sm:inline-flex"><Plus size={15} />Add transaction</Button>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1510px] px-4 py-6 sm:px-7 sm:py-8 lg:px-9">
           {active === "overview" && (
-            <div className="hidden items-center gap-1.5 sm:flex">
+            <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
               <select
                 value={presetFilter}
                 onChange={(e) => setPresetFilter(e.target.value)}
                 aria-label="Preset date filter"
                 className="rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-2 text-xs font-medium"
               >
-                <option value="all">All recorded time</option>
+                <option value="all">Reporting period</option>
                 <option value="today">Today</option>
                 <option value="last_7_days">Last 7 days</option>
                 <option value="last_30_days">Last 30 days</option>
@@ -478,28 +516,24 @@ function Workspace({ token, businessId, changeSession }: Session & { changeSessi
               </select>
             </div>
           )}
-          <button onClick={toggleTheme} title="Toggle theme" className="rounded-lg border border-[var(--line)] p-2 text-[var(--muted)] hover:bg-[var(--background)]">{theme === "light" ? <Moon size={16} /> : <Sun size={16} />}</button>
-          <button onClick={() => setActive("notifications")} aria-label="Notifications" className="relative rounded-lg border border-[var(--line)] p-2 text-[var(--muted)] hover:bg-[var(--background)]"><Bell size={16} />{unread > 0 && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface)] bg-[#e95145]" />}</button>
-          <Button onClick={startAdd} className="hidden sm:inline-flex"><Plus size={15} />Add transaction</Button>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-[1510px] px-4 py-6 sm:px-7 sm:py-8 lg:px-9">
         {error && <div role="alert" className="mb-5 flex items-start gap-2 rounded-lg border border-[#f3ccc7] bg-[#fff3f1] px-4 py-3 text-[13px] text-[#a44237]"><ShieldAlert size={16} className="mt-0.5 shrink-0" />{error}<button className="ml-auto" onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
         {loading && !overview && <div className="mb-5 flex items-center gap-2 text-xs text-[var(--muted)]"><span className="h-2 w-2 animate-pulse rounded-full bg-[#147354]" />Loading your financial workspace…</div>}
         {active === "overview" && <OverviewPage overview={overview} loading={loading} transactions={overview?.recent_transactions.slice(0, 5) ?? []} code={code} onNavigate={setActive} onAdd={startAdd} cashflow={cashflow} onRequestCashflow={loadCashflow} />}
-        {active === "transactions" && <TransactionsPage rows={transactions} total={transactionTotal} page={transactionPage} pages={transactionPages} setPage={setTransactionPage} search={search} setSearch={(v) => { setSearch(v); setTransactionPage(1); }} kindFilter={kindFilter} setKindFilter={(v) => { setKindFilter(v); setTransactionPage(1); }} categoryFilter={categoryFilter} setCategoryFilter={(v) => { setCategoryFilter(v); setTransactionPage(1); }} dateStart={dateStart} setDateStart={(v) => { setDateStart(v); setTransactionPage(1); }} dateEnd={dateEnd} setDateEnd={(v) => { setDateEnd(v); setTransactionPage(1); }} sort={sort} setSort={(v) => { setSort(v); setTransactionPage(1); }} direction={direction} setDirection={(v) => { setDirection(v); setTransactionPage(1); }} onAdd={startAdd} onEdit={startEdit} onDelete={deleteTransaction} onUpload={async (file) => { const form = new FormData(); form.append("file", file); try { setImportPreview(await api("/api/transactions/import/preview", { method: "POST", body: form }) as ImportPreview); } catch (e) { setError(messageFrom(e)); } }} onRemap={async (file, mapping) => { const form = new FormData(); form.append("file", file); form.append("mapping", JSON.stringify(mapping)); try { setImportPreview(await api("/api/transactions/import/preview", { method: "POST", body: form }) as ImportPreview); } catch (e) { setError(messageFrom(e)); } }} importPreview={importPreview} setImportPreview={setImportPreview} confirmImport={async () => { if (!importPreview) return null; try { const result = await api("/api/transactions/import/confirm", { method: "POST", body: JSON.stringify({ rows: importPreview.rows }) }) as ImportResult; setImportPreview(null); await Promise.all([loadTransactions(), loadOverview()]); return result; } catch (e) { setError(messageFrom(e)); return null; } }} code={code} api={api} onRefresh={refreshAll} />}
+        {active === "transactions" && <TransactionsPage onExport={exportTransactions} rows={transactions} total={transactionTotal} page={transactionPage} pages={transactionPages} setPage={setTransactionPage} search={search} setSearch={(v) => { setSearch(v); setTransactionPage(1); }} kindFilter={kindFilter} setKindFilter={(v) => { setKindFilter(v); setTransactionPage(1); }} categoryFilter={categoryFilter} setCategoryFilter={(v) => { setCategoryFilter(v); setTransactionPage(1); }} dateStart={dateStart} setDateStart={(v) => { setDateStart(v); setTransactionPage(1); }} dateEnd={dateEnd} setDateEnd={(v) => { setDateEnd(v); setTransactionPage(1); }} sort={sort} setSort={(v) => { setSort(v); setTransactionPage(1); }} direction={direction} setDirection={(v) => { setDirection(v); setTransactionPage(1); }} onAdd={startAdd} onEdit={startEdit} onDelete={deleteTransaction} onUpload={async (file) => { setImportPreview(null); const form = new FormData(); form.append("file", file); form.append("allow_unmapped", "true"); try { setImportPreview(await api("/api/transactions/import/preview", { method: "POST", body: form }) as ImportPreview); } catch (e) { setError(messageFrom(e)); } }} onRemap={async (file, mapping) => { const form = new FormData(); form.append("file", file); form.append("mapping", JSON.stringify(mapping)); try { setImportPreview(await api("/api/transactions/import/preview", { method: "POST", body: form }) as ImportPreview); } catch (e) { setError(messageFrom(e)); } }} importPreview={importPreview} setImportPreview={setImportPreview} confirmImport={async () => { if (!importPreview) return null; try { const result = await api("/api/transactions/import/confirm", { method: "POST", body: JSON.stringify({ rows: importPreview.rows }) }) as ImportResult; setImportPreview(null); await Promise.all([loadTransactions(), loadOverview()]); return result; } catch (e) { setError(messageFrom(e)); return null; } }} code={code} api={api} onRefresh={refreshAll} />}
         {active === "revenue" && <RevenuePage series={revenueSeries} forecast={forecast} horizon={horizon} setHorizon={setHorizon} code={code} />}
         {active === "expenses" && <ExpensesPage overview={overview} forecasts={expenseForecasts} horizon={horizon} setHorizon={setHorizon} code={code} />}
         {active === "cashflow" && <CashflowPage cashflow={cashflow} horizon={horizon} setHorizon={setHorizon} code={code} />}
-        {active === "forecast" && <ForecastPage forecast={forecast} setForecast={setForecast} horizon={horizon} setHorizon={setHorizon} code={code} api={api} />}
+        {active === "forecast" && <ForecastPage key={horizon} forecast={forecast?.predictions.length === horizon ? forecast : null} setForecast={setForecast} horizon={horizon} setHorizon={setHorizon} code={code} api={api} />}
         {active === "risk" && <RiskPage risk={riskSnapshot} />}
         {active === "simulator" && <SimulatorPage input={scenarioInput} setInput={setScenarioInput} scenarios={scenarios} result={scenarioResult} setResult={setScenarioResult} code={code} api={api} onRefresh={async () => { const result = await api("/api/scenarios/compare") as { scenarios: Scenario[] }; setScenarios(result.scenarios); }} />}
+        {active === "insights" && <div className="mb-5"><WorkspaceQuestion api={api} /></div>}
         {active === "insights" && <InsightsPage insights={insights} onGenerate={async () => { try { const result = await api("/api/insights/generate", { method: "POST" }) as { insights: Insight[] }; setInsights(result.insights); await loadNotifications(); } catch (e) { setError(messageFrom(e)); } }} />}
         {active === "accounts" && <AccountsInvoicesPage code={code} api={api} accounts={accounts} onRefresh={() => { void loadOverview(); void loadAccounts(); }} />}
         {active === "recurring" && <RecurringPage items={recurringItems} setItems={setRecurringItems} code={code} api={api} />}
         {active === "reports" && <ReportsPage code={code} api={api} request={request} />}
         {active === "notifications" && <NotificationsPage items={notifications} onRefresh={loadNotifications} onRead={async (id) => { try { await api(`/api/notifications/${id}/read`, { method: "PATCH" }); await loadNotifications(); } catch (e) { setError(messageFrom(e)); } }} />}
+        {active === "settings" && user && <div className="mb-5"><ProfileForm name={user.name} email={user.email} api={api}
+          onSaved={name => setUser({ ...user, name })} /></div>}
         {active === "settings" && <SettingsPage form={settingsForm} setForm={setSettingsForm} code={code} api={api} onSaved={async () => { await loadWorkspace(); await loadOverview(); }} />}
       </main>
       <footer className="mx-auto flex max-w-[1510px] items-center justify-between px-4 pb-6 text-[10px] text-[var(--muted)] sm:px-7 lg:px-9"><span>FinSight AI · Financial intelligence for growing businesses</span><span>Forecasts are estimates based on available transaction history</span></footer>
@@ -517,7 +551,7 @@ function LoginScreen({ onLogin, onRegister, onShowLanding, loading, error }: { o
   const [name, setName] = useState("");
   const [businessName, setBusinessName] = useState("");
   const [currencyCode, setCurrencyCode] = useState("INR");
-  return <div className="grid min-h-screen bg-[#f5f8f6] lg:grid-cols-[1.05fr_.95fr]">
+  return <div className="grid min-h-screen bg-[var(--background)] text-[var(--foreground)] lg:grid-cols-[1.05fr_.95fr]">
     <div className="relative hidden overflow-hidden bg-[#102b22] p-12 text-white lg:flex lg:flex-col lg:justify-between xl:p-16">
       <div className="absolute -right-28 -top-32 h-[470px] w-[470px] rounded-full border border-white/10" /><div className="absolute -right-6 -top-10 h-[340px] w-[340px] rounded-full border border-white/10" />
       <div className="relative flex items-center justify-between">
@@ -532,9 +566,9 @@ function LoginScreen({ onLogin, onRegister, onShowLanding, loading, error }: { o
           View Product Showcase
         </button>
       </div>
-      <div className="relative max-w-xl"><div className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-medium text-[#b4d8c3]"><Sparkles size={13} />Financial clarity for what’s next</div><h1 className="text-5xl font-semibold leading-[1.12] tracking-[-.055em] xl:text-[58px]">See your cash flow.<br /><span className="text-[#8fd1a8]">Shape what comes next.</span></h1><p className="mt-6 max-w-md text-[15px] leading-7 text-[#b5c9bd]">Bring your financial activity together, spot risks early, and make the next business decision with confidence.</p>
+      <div className="relative max-w-xl"><div className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-medium text-[#b4d8c3]"><Sparkles size={13} />Cash-flow planning</div><h1 className="text-5xl font-semibold leading-[1.12] tracking-[-.055em] xl:text-[58px]">See your cash flow.<br /><span className="text-[#8fd1a8]">Shape what comes next.</span></h1><p className="mt-6 max-w-md text-[15px] leading-7 text-[#b5c9bd]">Bring your financial activity together, spot risks early, and make the next business decision with confidence.</p>
         <div className="mt-12 grid max-w-lg grid-cols-3 gap-3">{[{ label: "Cash runway", value: "Know your horizon" }, { label: "Forecasts", value: "Plan with context" }, { label: "Scenarios", value: "Explore options" }].map((item) => <div key={item.label} className="rounded-xl border border-white/10 bg-white/5 p-3.5"><div className="text-[10px] uppercase tracking-wider text-[#99b9a7]">{item.label}</div><div className="mt-1.5 text-xs font-semibold">{item.value}</div></div>)}</div>
-      </div><div className="relative text-[11px] text-[#7e9b89]">Your decisions, backed by your numbers.</div>
+      </div><div className="relative text-[11px] text-[#7e9b89]">FinSight AI</div>
     </div>
     <div className="flex min-h-screen items-center justify-center p-5 sm:p-10">
       <div className="w-full max-w-[400px]">
@@ -547,8 +581,8 @@ function LoginScreen({ onLogin, onRegister, onShowLanding, loading, error }: { o
             Product Showcase
           </button>
         </div>
-        <div className="mb-8"><div className="mb-3 inline-flex rounded-full bg-[#eaf5ee] px-2.5 py-1 text-[10px] font-bold uppercase tracking-[.1em] text-[#367456]">Business workspace</div><h2 className="text-[28px] font-semibold tracking-[-.04em] text-[#17251d]">{creating ? "Create your workspace" : "Welcome back"}</h2><p className="mt-2 text-sm leading-6 text-[#738078]">{creating ? "Set up your account to start tracking business cash flow." : "Sign in to review your business performance and plan ahead."}</p></div>
-        {error && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700">{error}</div>}
+        <div className="mb-8"><div className="mb-3 inline-flex rounded-full bg-[#eaf5ee] px-2.5 py-1 text-[10px] font-bold uppercase tracking-[.1em] text-[#367456]">Business workspace</div><h2 className="text-[28px] font-semibold tracking-[-.04em] text-[var(--foreground)]">{creating ? "Create your workspace" : "Welcome back"}</h2><p className="mt-2 text-sm leading-6 text-[var(--muted)]">{creating ? "Set up your account to start tracking business cash flow." : "Sign in to review your business performance and plan ahead."}</p></div>
+        {error && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700">{error}</div>}
         <form onSubmit={(event) => { event.preventDefault(); if (creating) onRegister(name, email, password, businessName, currencyCode); else onLogin(email, password); }} className="grid gap-4">
           {creating && <><Field label="Your name"><input value={name} onChange={(e) => setName(e.target.value)} className={inputClass} required minLength={2} autoComplete="name" /></Field><Field label="Business name"><input value={businessName} onChange={(e) => setBusinessName(e.target.value)} className={inputClass} required minLength={2} /></Field></>}
           <Field label="Email address"><input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} required /></Field>
@@ -556,8 +590,8 @@ function LoginScreen({ onLogin, onRegister, onShowLanding, loading, error }: { o
           {creating && <Field label="Business currency"><select className={inputClass} value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>{["INR", "USD", "EUR", "GBP", "CAD", "AUD", "SGD", "AED"].map((v) => <option key={v}>{v}</option>)}</select></Field>}
           <Button type="submit" disabled={loading} className="mt-2 h-11 w-full">{loading ? "Please wait…" : creating ? "Create account and workspace" : "Sign in"}</Button>
         </form>
-        {!creating && demoEnabled && <><div className="my-6 flex items-center gap-3 text-[10px] text-[#a2ada6]"><span className="h-px flex-1 bg-[#e7ece9]" />OR<span className="h-px flex-1 bg-[#e7ece9]" /></div><button onClick={() => { setEmail("demo@finsight.ai"); setPassword("Demo1234!"); onLogin("demo@finsight.ai", "Demo1234!"); }} disabled={loading} className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#dce7df] bg-white px-4 py-3 text-[13px] font-semibold text-[#426c53] transition hover:bg-[#f6faf7] disabled:opacity-50"><Sparkles size={15} />Explore the demo workspace</button></>}
-        <p className="mt-6 text-center text-[11px] leading-5 text-[#849188]">{creating ? "Already have a workspace?" : "New to FinSight?"} <button className="font-semibold text-[#28714f] hover:underline" onClick={() => { setCreating(!creating); setPassword(""); }}>{creating ? "Sign in" : "Create an account"}</button></p>
+        {!creating && demoEnabled && <><div className="my-6 flex items-center gap-3 text-[10px] text-[#a2ada6]"><span className="h-px flex-1 bg-[#e7ece9]" />OR<span className="h-px flex-1 bg-[#e7ece9]" /></div><button onClick={() => { setEmail("demo@finsight.ai"); setPassword("Demo1234!"); onLogin("demo@finsight.ai", "Demo1234!"); }} disabled={loading} className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#dce7df] bg-[var(--surface)] px-4 py-3 text-[13px] font-semibold text-[var(--green)] transition hover:bg-[var(--green-soft)] disabled:opacity-50"><Sparkles size={15} />Explore the demo workspace</button></>}
+        <p className="mt-6 text-center text-sm leading-5 text-[var(--muted)]">{creating ? "Already have a workspace?" : "New to FinSight?"} <button className="font-semibold text-[var(--green)] hover:underline" onClick={() => { setCreating(!creating); setPassword(""); }}>{creating ? "Sign in" : "Create an account"}</button></p>
       </div>
     </div>
   </div>;
@@ -572,7 +606,7 @@ function OverviewPage({ overview, loading, transactions, code, onNavigate, onAdd
     { label: "Total expenses", value: k.expenses, note: k.previous_period_expenses ? `${Number(k.period_expense_growth_pct).toFixed(1)}% vs prior period` : "No prior spending to compare", positive: Number(k.period_expense_growth_pct) <= 0, icon: ArrowDownRight },
     { label: "Net cash flow", value: k.net_cash_flow, note: Number(k.net_cash_flow ?? 0) >= 0 ? "Positive cash margin" : "Outflows exceeded inflows", positive: Number(k.net_cash_flow ?? 0) >= 0, icon: Activity },
     { label: "Current cash", value: k.current_cash, note: `Reserve ${currency(Number(overview.business.minimum_reserve), code, true)}`, positive: true, icon: Wallet },
-    { label: "Net cash margin", value: `${Number(k.cash_margin_pct ?? 0).toFixed(1)}%`, note: "Net cash flow ÷ revenue", positive: Number(k.cash_margin_pct ?? 0) >= 0, icon: Gauge, raw: true },
+    { label: "Net cash margin", value: k.cash_margin_pct == null ? "—" : `${Number(k.cash_margin_pct).toFixed(1)}%`, note: k.cash_margin_pct == null ? "No revenue in period" : "Net cash flow ÷ revenue", positive: Number(k.cash_margin_pct ?? 0) >= 0, icon: Gauge, raw: true },
     { label: "Cash runway", value: k.cash_runway_days == null ? "No trailing burn" : `${Math.round(Number(k.cash_runway_days))} days`, note: "At recent burn rate", positive: k.cash_runway_days == null || Number(k.cash_runway_days) > 60, icon: Clock3, raw: true },
   ];
 
@@ -628,7 +662,7 @@ function KpiCard({ label, value, note, positive, icon: Icon, raw, code = "INR" }
   return <div className="card soft-shadow p-4"><div className="flex items-center justify-between"><span className="text-[11px] font-medium text-[var(--muted)]">{label}</span><span className={`flex h-7 w-7 items-center justify-center rounded-lg ${positive ? "bg-[#ebf5ef] text-[#187653]" : "bg-[#fff0ee] text-[#c2483e]"}`}><Icon size={14} /></span></div><div className="mt-3 text-[20px] font-semibold tracking-[-.035em]">{raw ? value ?? "—" : currency(Number(value ?? 0), code, true)}</div><div className={`mt-1.5 text-[10px] ${positive ? "text-[#428368]" : "text-[#bc554b]"}`}>{note}</div></div>;
 }
 
-function TransactionsPage({ rows, total, page, pages, setPage, search, setSearch, kindFilter, setKindFilter, categoryFilter, setCategoryFilter, dateStart, setDateStart, dateEnd, setDateEnd, sort, setSort, direction, setDirection, onAdd, onEdit, onDelete, onUpload, onRemap, importPreview, setImportPreview, confirmImport, code, api, onRefresh }: { rows: Transaction[]; total: number; page: number; pages: number; setPage: (v: number) => void; search: string; setSearch: (v: string) => void; kindFilter: string; setKindFilter: (v: string) => void; categoryFilter: string; setCategoryFilter: (v: string) => void; dateStart: string; setDateStart: (v: string) => void; dateEnd: string; setDateEnd: (v: string) => void; sort: string; setSort: (v: string) => void; direction: string; setDirection: (v: string) => void; onAdd: () => void; onEdit: (t: Transaction) => void; onDelete: (id: number) => void; onUpload: (f: File) => void; onRemap: (f: File, mapping: Partial<Record<ImportField, string | null>>) => void; importPreview: ImportPreview | null; setImportPreview: (v: ImportPreview | null) => void; confirmImport: () => Promise<ImportResult | null>; code: string; api: (path: string, init?: RequestInit) => Promise<unknown>; onRefresh: () => Promise<void> }) {
+function TransactionsPage({ onExport, rows, total, page, pages, setPage, search, setSearch, kindFilter, setKindFilter, categoryFilter, setCategoryFilter, dateStart, setDateStart, dateEnd, setDateEnd, sort, setSort, direction, setDirection, onAdd, onEdit, onDelete, onUpload, onRemap, importPreview, setImportPreview, confirmImport, code, api, onRefresh }: { onExport: () => Promise<Blob>; rows: Transaction[]; total: number; page: number; pages: number; setPage: (v: number) => void; search: string; setSearch: (v: string) => void; kindFilter: string; setKindFilter: (v: string) => void; categoryFilter: string; setCategoryFilter: (v: string) => void; dateStart: string; setDateStart: (v: string) => void; dateEnd: string; setDateEnd: (v: string) => void; sort: string; setSort: (v: string) => void; direction: string; setDirection: (v: string) => void; onAdd: () => void; onEdit: (t: Transaction) => void; onDelete: (id: number) => void; onUpload: (f: File) => void; onRemap: (f: File, mapping: Partial<Record<ImportField, string | null>>) => void; importPreview: ImportPreview | null; setImportPreview: (v: ImportPreview | null) => void; confirmImport: () => Promise<ImportResult | null>; code: string; api: (path: string, init?: RequestInit) => Promise<unknown>; onRefresh: () => Promise<void> }) {
   const [localSearch, setLocalSearch] = useState(search);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [columnMapping, setColumnMapping] = useState<Partial<Record<ImportField, string | null>>>({});
@@ -671,12 +705,12 @@ function TransactionsPage({ rows, total, page, pages, setPage, search, setSearch
       } else if (bulkAction === "set_category") {
         await api("/api/transactions/bulk", {
           method: "POST",
-          body: JSON.stringify({ action: "set_category", category: bulkCategory, transaction_ids: selectedIds }),
+          body: JSON.stringify({ action: "update_category", category: bulkCategory, transaction_ids: selectedIds }),
         });
       } else if (bulkAction === "set_completed") {
         await api("/api/transactions/bulk", {
           method: "POST",
-          body: JSON.stringify({ action: "set_status", status: "completed", transaction_ids: selectedIds }),
+          body: JSON.stringify({ action: "update_status", status: "completed", transaction_ids: selectedIds }),
         });
       }
       setSelectedIds([]);
@@ -688,31 +722,24 @@ function TransactionsPage({ rows, total, page, pages, setPage, search, setSearch
     }
   };
 
-  const exportFilteredCSV = () => {
-    if (!rows.length) return;
-    const headers = ["ID", "Date", "Kind", "Category", "Amount", "Description", "Payment Method", "Status"];
-    const csvContent = [
-      headers.join(","),
-      ...rows.map((r) => [
-        r.id,
-        `"${r.date}"`,
-        `"${r.kind}"`,
-        `"${r.category.replace(/"/g, '""')}"`,
-        r.amount,
-        `"${(r.description || "").replace(/"/g, '""')}"`,
-        `"${r.payment_method}"`,
-        `"${r.status}"`,
-      ].join(",")),
-    ].join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `finsight-transactions-${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const [exporting, setExporting] = useState(false);
+  const exportFilteredCSV = async () => {
+    setExporting(true);
+    try {
+      const blob = await onExport();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.setAttribute("href", url);
+      link.setAttribute("download", `finsight-transactions-${new Date().toISOString().slice(0, 10)}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (cause) {
+      setImportSummary(messageFrom(cause));
+    } finally {
+      setExporting(false);
+    }
   };
 
   return <div className="grid gap-5">
@@ -721,8 +748,8 @@ function TransactionsPage({ rows, total, page, pages, setPage, search, setSearch
       subtitle="Review, audit, transfer, and bulk-manage the records behind your financial picture."
       action={
         <div className="flex gap-2">
-          <Button variant="secondary" onClick={exportFilteredCSV}>
-            <Download size={14} /> Export CSV
+          <Button variant="secondary" disabled={exporting || !total} onClick={exportFilteredCSV}>
+            <Download size={14} /> {exporting ? "Exporting…" : "Export CSV"}
           </Button>
           <Button onClick={onAdd}><Plus size={15} />Add transaction</Button>
         </div>
@@ -733,15 +760,15 @@ function TransactionsPage({ rows, total, page, pages, setPage, search, setSearch
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-[220px] flex-1">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
-          <input value={localSearch} onChange={(e) => setLocalSearch(e.target.value)} placeholder="Search descriptions…" className={`${inputClass} pl-9`} />
+          <input value={localSearch} onChange={(e) => setLocalSearch(e.target.value)} aria-label="Search transactions" placeholder="Search descriptions…" className={`${inputClass} pl-9`} />
         </div>
-        <select value={kindFilter} onChange={(e) => setKindFilter(e.target.value)} className={`${inputClass} w-auto min-w-[125px]`}>
+        <select aria-label="Transaction type filter" value={kindFilter} onChange={(e) => setKindFilter(e.target.value)} className={`${inputClass} w-auto min-w-[125px]`}>
           <option value="">All types</option>
           <option value="income">Income</option>
           <option value="expense">Expense</option>
           <option value="transfer">Inter-account Transfer</option>
         </select>
-        <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} className={`${inputClass} w-auto min-w-[145px]`}>
+        <select aria-label="Category filter" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} className={`${inputClass} w-auto min-w-[145px]`}>
           <option value="">All categories</option>
           {categories.map((item) => <option key={item}>{item}</option>)}
         </select>
@@ -771,14 +798,14 @@ function TransactionsPage({ rows, total, page, pages, setPage, search, setSearch
       {selectedIds.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#bad5c4] bg-[#edf6f0] p-3 text-xs dark:bg-[#1a3326]">
           <span className="font-semibold text-[#147354]">{selectedIds.length} items selected:</span>
-          <select value={bulkAction} onChange={(e) => setBulkAction(e.target.value)} className={`${inputClass} w-auto py-1 text-xs`}>
+          <select aria-label="Bulk action" value={bulkAction} onChange={(e) => setBulkAction(e.target.value)} className={`${inputClass} w-auto py-1 text-xs`}>
             <option value="">Select bulk action</option>
             <option value="delete">Delete selected</option>
             <option value="set_category">Change category to…</option>
             <option value="set_completed">Mark as completed</option>
           </select>
           {bulkAction === "set_category" && (
-            <select value={bulkCategory} onChange={(e) => setBulkCategory(e.target.value)} className={`${inputClass} w-auto py-1 text-xs`}>
+            <select aria-label="New category" value={bulkCategory} onChange={(e) => setBulkCategory(e.target.value)} className={`${inputClass} w-auto py-1 text-xs`}>
               {categories.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           )}
@@ -792,7 +819,7 @@ function TransactionsPage({ rows, total, page, pages, setPage, search, setSearch
       )}
 
       {importSummary && <p role="status" className="mt-3 rounded-lg bg-[#edf6ef] px-3 py-2 text-xs text-[#34724e]">{importSummary}</p>}
-      {importPreview && <div className="mt-4 rounded-xl border border-[#dcece2] bg-[#f5faf6] p-4 dark:bg-[#203328]"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="text-sm font-semibold">Import preview</div><p className="mt-1 text-xs text-[var(--muted)]">{importPreview.valid_count} valid rows · {importPreview.invalid_count} invalid rows. Matching date, type, amount, and category records are skipped as duplicates.</p></div><div className="flex gap-2"><Button variant="secondary" onClick={() => { setImportPreview(null); setUploadedFile(null); }}>Cancel</Button><Button onClick={async () => { const result = await confirmImport(); if (result) { setImportSummary(`${result.imported} imported · ${result.duplicates} duplicates skipped · ${result.errors.length} row errors.`); setUploadedFile(null); } }} disabled={!importPreview.valid_count}><Check size={14} />Import valid rows</Button></div></div><div className="mt-3 grid gap-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3 sm:grid-cols-2 xl:grid-cols-5">{importFields.map((field) => <Field key={field.key} label={`${field.label}${field.required ? " *" : ""}`}><select aria-label={`Map ${field.label}`} className={inputClass} value={effectiveMapping[field.key] ?? ""} onChange={(event) => setColumnMapping((previous) => ({ ...previous, [field.key]: event.target.value || null }))}><option value="">{field.required ? "Choose a column" : "Skip this field"}</option>{importPreview.columns.map((column) => <option key={column} value={column}>{column}</option>)}</select></Field>)}<div className="flex items-end"><Button variant="secondary" disabled={!uploadedFile || !effectiveMapping.date || !effectiveMapping.amount} onClick={() => { if (uploadedFile) onRemap(uploadedFile, effectiveMapping); }}>Preview mapped columns</Button></div></div><div className="mt-3 max-h-48 overflow-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]"><table className="w-full min-w-[520px] text-left text-[11px]"><thead className="sticky top-0 bg-[var(--background)] text-[var(--muted)]"><tr>{["Date", "Type", "Category", "Amount", "Description"].map((v) => <th key={v} className="px-3 py-2 font-medium">{v}</th>)}</tr></thead><tbody>{importPreview.rows.slice(0, 25).map((row, i) => <tr key={i} className="border-t border-[var(--line)]"><td className="px-3 py-2">{String(row.date)}</td><td className="px-3 py-2 capitalize">{String(row.kind)}</td><td className="px-3 py-2">{String(row.category)}</td><td className="px-3 py-2">{currency(Number(row.amount), code)}</td><td className="px-3 py-2">{String(row.description)}</td></tr>)}</tbody></table></div>{importPreview.errors.length > 0 && <div className="mt-2 text-[11px] text-[#ba554a]">First issue: row {importPreview.errors[0].line}: {importPreview.errors[0].error}</div>}</div>}
+      {importPreview && <div className="mt-4 rounded-xl border border-[#dcece2] bg-[#f5faf6] p-4 dark:bg-[#203328]"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="text-sm font-semibold">Import preview</div><p className="mt-1 text-xs text-[var(--muted)]">{importPreview.mapping_required ? "Choose the date and amount columns, then apply the mapping." : `${importPreview.valid_count} valid rows · ${importPreview.invalid_count} invalid rows. Exact ledger matches are skipped.`}</p></div><div className="flex gap-2"><Button variant="secondary" onClick={() => { setImportPreview(null); setUploadedFile(null); }}>Cancel</Button><Button onClick={async () => { const result = await confirmImport(); if (result) { setImportSummary(`${result.imported} imported · ${result.duplicates} duplicates skipped · ${result.errors.length} row errors.`); setUploadedFile(null); } }} disabled={!importPreview.valid_count}><Check size={14} />Import valid rows</Button></div></div><div className="mt-3 grid gap-3 rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3 sm:grid-cols-2 xl:grid-cols-5">{importFields.map((field) => <Field key={field.key} label={`${field.label}${field.required ? " *" : ""}`}><select aria-label={`Map ${field.label}`} className={inputClass} value={effectiveMapping[field.key] ?? ""} onChange={(event) => setColumnMapping((previous) => ({ ...previous, [field.key]: event.target.value || null }))}><option value="">{field.required ? "Choose a column" : "Skip this field"}</option>{importPreview.columns.map((column) => <option key={column} value={column}>{column}</option>)}</select></Field>)}<div className="flex items-end"><Button variant="secondary" disabled={!uploadedFile || !effectiveMapping.date || !effectiveMapping.amount} onClick={() => { if (uploadedFile) onRemap(uploadedFile, effectiveMapping); }}>Preview mapped columns</Button></div></div><div className="mt-3 max-h-48 overflow-auto rounded-lg border border-[var(--line)] bg-[var(--surface)]"><table className="w-full min-w-[520px] text-left text-[11px]"><thead className="sticky top-0 bg-[var(--background)] text-[var(--muted)]"><tr>{["Date", "Type", "Category", "Amount", "Description"].map((v) => <th key={v} className="px-3 py-2 font-medium">{v}</th>)}</tr></thead><tbody>{importPreview.rows.slice(0, 25).map((row, i) => <tr key={i} className="border-t border-[var(--line)]"><td className="px-3 py-2">{String(row.date)}</td><td className="px-3 py-2 capitalize">{String(row.kind)}</td><td className="px-3 py-2">{String(row.category)}</td><td className="px-3 py-2">{currency(Number(row.amount), code)}</td><td className="px-3 py-2">{String(row.description)}</td></tr>)}</tbody></table></div>{importPreview.errors.length > 0 && <div className="mt-2 text-[11px] text-[#ba554a]">First issue: row {importPreview.errors[0].line}: {importPreview.errors[0].error}</div>}</div>}
       <div className="mt-4 flex items-center justify-between text-[11px] text-[var(--muted)]"><span>{total.toLocaleString()} transactions</span><span>Showing up to 100 rows · use filters to narrow the list</span></div>
     </div>
     <div className="card soft-shadow overflow-hidden">
@@ -1011,10 +1038,10 @@ function ForecastPage({ forecast, setForecast, horizon, setHorizon, code, api }:
     setRunning(true);
     try {
       let queued: { task_id: string };
-      try { queued = await api("/api/forecasts/train/async", { method: "POST" }) as { task_id: string }; }
+      try { queued = await api(`/api/forecasts/train/async?horizon=${horizon}`, { method: "POST" }) as { task_id: string }; }
       catch (e) {
         if (!messageFrom(e).toLowerCase().includes("worker is unavailable")) throw e;
-        const immediate = await api("/api/forecasts/train", { method: "POST" }) as { revenue: Forecast; expenses: Forecast };
+        const immediate = await api(`/api/forecasts/train?horizon=${horizon}`, { method: "POST" }) as { revenue: Forecast; expenses: Forecast };
         setForecast(immediate.revenue); setExpenses(immediate.expenses); return;
       }
       for (let attempt = 0; attempt < 120; attempt++) {
@@ -1028,7 +1055,7 @@ function ForecastPage({ forecast, setForecast, horizon, setHorizon, code, api }:
     finally { setRunning(false); }
   };
   return <div className="grid gap-5"><PageIntro title="AI forecasting" subtitle="Compare time-aware model validation and generate revenue and expense estimates." action={<div className="flex gap-2"><HorizonSelect value={horizon} onChange={setHorizon} /><Button onClick={run} disabled={running}><Sparkles size={14} />{running ? "Comparing models…" : "Train & compare"}</Button></div>} />
-    <div className="grid gap-4 sm:grid-cols-3"><InfoCard label="Forecast scope" value={`Next ${horizon} days`} note="Daily estimate, selectable horizon" icon={CalendarDays} /><InfoCard label="Training data" value={forecast?.training_start ? `${fmtDate(forecast.training_start)} → ${fmtDate(forecast.training_end ?? undefined)}` : "Available after run"} note="Historical completed transactions" icon={Activity} /><InfoCard label="Evaluation" value="Time ordered holdout" note="MAE · RMSE · MAPE · WAPE" icon={Gauge} /></div>
+    <div className="grid gap-4 sm:grid-cols-3"><InfoCard label="Forecast scope" value={`Next ${horizon} days`} note="Daily estimate, selectable horizon" icon={CalendarDays} /><InfoCard label="Training data" value={forecast?.training_start ? `${fmtDate(forecast.training_start)} → ${fmtDate(forecast.training_end ?? undefined)}` : "Available after run"} note="Historical completed transactions" icon={Activity} /><InfoCard label="Evaluation" value={forecast ? (forecast.validation_folds ? "Time ordered holdout" : "Limited-history baseline") : "Awaiting comparison"} note="MAE · RMSE · MAPE · WAPE" icon={Gauge} /></div>
     <div className="grid gap-5 xl:grid-cols-2"><div className="card soft-shadow overflow-hidden"><div className="p-5"><CardTitle title="Revenue model comparison" subtitle={`Selected: ${forecast?.selected_model ?? "Run a comparison"}`} /></div><ModelTable metrics={forecast?.metrics ?? []} code={code} /></div><div className="card soft-shadow overflow-hidden"><div className="p-5"><CardTitle title="Expense model comparison" subtitle={`Selected: ${expenses?.selected_model ?? "Run a comparison"}`} /></div><ModelTable metrics={expenses?.metrics ?? []} code={code} /></div></div>
     <div className="rounded-xl border border-[#dce7f5] bg-[#f5f8fd] p-4 text-[11px] leading-5 text-[#5b6e8a] dark:bg-[#202c3b]"><div className="mb-1 flex items-center gap-2 font-semibold text-[#4c6388]"><Lightbulb size={14} />Methodology & limitations</div>Candidate models are selected by lowest walk-forward WAPE on a time ordered holdout. MAPE excludes zero actual values; WAPE is undefined when the holdout has no activity. Prediction bands use validation residuals. With limited history the application reports a moving average baseline. Model selection does not guarantee future accuracy.</div>
   </div>;
@@ -1042,8 +1069,9 @@ function RiskPage({ risk }: { risk: RiskSnapshot | null }) {
   if (!risk) return <LoadingCards />;
   const { indicators } = risk;
   const score = risk.score;
+  if (score === null) return <EmptyState title="Risk assessment needs financial history" subtitle="Record completed income or expenses to evaluate risk for this workspace." />;
   const category = risk.category === "healthy" ? "Healthy" : risk.category === "monitor" ? "Monitor" : "Elevated risk";
-  const factors = [{ label: "Cash reserve coverage", value: `${indicators.cash_coverage_months.toFixed(1)} months`, ok: risk.deductions.cash_coverage === 0, detail: "Current cash ÷ recent monthly net burn" }, { label: "Net cash margin", value: `${indicators.cash_margin_pct.toFixed(1)}%`, ok: risk.deductions.profitability === 0, detail: "Net cash flow ÷ revenue over six months; this is not accrual accounting profit." }, { label: "Cash reserve outlook", value: indicators.reserve_breach ? `Below reserve ${fmtDate(indicators.reserve_breach.date)}` : "No projected breach", ok: !indicators.reserve_breach, detail: "Daily projection against configured minimum reserve" }, { label: "Revenue trend", value: `${indicators.monthly_revenue_growth_pct.toFixed(1)}% monthly change`, ok: risk.deductions.revenue_decline === 0, detail: "Latest month compared to previous month" }];
+  const factors = [{ label: "Cash reserve coverage", value: indicators.cash_coverage_months == null ? "No trailing net burn" : `${indicators.cash_coverage_months.toFixed(1)} months`, ok: risk.deductions.cash_coverage === 0, detail: "Current cash ÷ recent monthly net burn" }, { label: "Net cash margin", value: indicators.cash_margin_pct == null ? "No revenue in period" : `${indicators.cash_margin_pct.toFixed(1)}%`, ok: risk.deductions.profitability === 0, detail: "Net cash flow ÷ revenue over six months; this is not accrual accounting profit." }, { label: "Cash reserve outlook", value: indicators.reserve_breach ? `Below reserve ${fmtDate(indicators.reserve_breach.date)}` : "No projected breach", ok: !indicators.reserve_breach, detail: "Daily projection against configured minimum reserve" }, { label: "Revenue trend", value: indicators.monthly_revenue_growth_pct == null ? "No prior revenue" : `${indicators.monthly_revenue_growth_pct.toFixed(1)}% monthly change`, ok: risk.deductions.revenue_decline === 0, detail: "Latest month compared to previous month" }];
   return <div className="grid gap-5"><PageIntro title="Financial risk analysis" subtitle="A transparent view of reserve coverage, profitability, and the projected cash floor." />
     <div className="grid gap-5 xl:grid-cols-[.8fr_1.2fr]"><div className="card soft-shadow flex flex-col items-center justify-center p-7"><div className="relative flex h-48 w-48 items-center justify-center rounded-full" style={{ background: `conic-gradient(${score >= 80 ? "#16805b" : score >= 55 ? "#d49a42" : "#d85c51"} ${score * 3.6}deg, var(--line) 0)` }}><div className="flex h-40 w-40 flex-col items-center justify-center rounded-full bg-[var(--surface)]"><div className="text-[44px] font-semibold tracking-[-.07em]">{score}</div><div className="text-[10px] uppercase tracking-widest text-[var(--muted)]">out of 100</div></div></div><div className="mt-4 text-sm font-semibold">{category}</div><p className="mt-2 max-w-xs text-center text-[11px] leading-5 text-[var(--muted)]">{risk.methodology}</p></div>
       <div className="card soft-shadow p-5 sm:p-6"><CardTitle title="Risk indicators" subtitle="Weights: cash coverage 30, profitability 30, reserve breach 25, revenue trend 15." /><div className="grid gap-3">{factors.map((item) => <div key={item.label} className="flex items-start gap-3 rounded-lg border border-[var(--line)] p-3.5"><span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${item.ok ? "bg-[#edf6ef] text-[#26724c]" : "bg-[#fff2e6] text-[#a66d2e]"}`}>{item.ok ? <Check size={13} /> : <ShieldAlert size={13} />}</span><div className="min-w-0 flex-1"><div className="flex flex-wrap justify-between gap-1"><span className="text-xs font-semibold">{item.label}</span><span className={`text-xs font-semibold ${item.ok ? "text-[#3d7f5a]" : "text-[#b47738]"}`}>{item.value}</span></div><p className="mt-1 text-[10px] text-[var(--muted)]">{item.detail}</p></div></div>)}</div></div></div>

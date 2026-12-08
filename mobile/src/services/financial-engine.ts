@@ -3,10 +3,11 @@ import { addDays, daysBetween, today, toMinor } from "./money";
 export { formatCurrency } from "./money";
 
 function obligations(transactions: Transaction[], invoices: Invoice[], asOf: string) {
-  const invoiceNumbers = new Set(invoices.map((invoice) => invoice.invoice_number.trim().toLowerCase()));
-  return transactions.filter((transaction) => transaction.kind !== "transfer" &&
+  const invoiceReferences = new Set(invoices.map(invoice =>
+    (invoice.direction === "receivable" ? "income" : "expense") + ":" + invoice.invoice_number.trim().toLowerCase()));
+  return transactions.filter(transaction => transaction.kind !== "transfer" &&
     (transaction.status !== "completed" || transaction.date > asOf) &&
-    !(transaction.reference && invoiceNumbers.has(transaction.reference.trim().toLowerCase())));
+    !(transaction.reference && invoiceReferences.has(transaction.kind + ":" + transaction.reference.trim().toLowerCase())));
 }
 
 export function calculateMobileKpis(transactions: Transaction[], invoices: Invoice[], openingCash: number, minimumReserve: number, asOf = today()): MobileKpis {

@@ -25,6 +25,7 @@ class RateLimiter:
         )
         self._memory: dict[str, tuple[int, int]] = {}
         self._lock = asyncio.Lock()
+        self._retry_redis_at = 0.0
 
     def clear_memory(self) -> None:
         self._memory.clear()
@@ -33,11 +34,11 @@ class RateLimiter:
         now = time.time()
         window = int(now // window_seconds)
         redis_key = f"finsight:rate-limit:{window}:{key}"
-        if self.redis is not None:
+        if self.redis is not None and time.monotonic() >= self._retry_redis_at:
             try:
                 count = int(await self.redis.eval(_INCREMENT_WITH_TTL, 1, redis_key, window_seconds + 2))
             except (RedisError, OSError, TimeoutError):
-                self.redis = None
+                self._retry_redis_at = time.monotonic() + 5
                 count = await self._consume_memory(key, window)
         else:
             count = await self._consume_memory(key, window)
@@ -70,16 +71,23 @@ class RateLimitMiddleware:
             return
 
         path = scope.get("path", "")
+        bucket = path
         if path == "/api/auth/login":
             limit = 10
         elif path == "/api/auth/register":
             limit = 5
+        elif path == "/api/assistant/query":
+            limit = 20
+        elif path in {"/api/forecasts/train", "/api/forecasts/train/async", "/api/forecasts/generate", "/api/reports/generate"}:
+            limit = 30
+            bucket = "generation"
         else:
             limit = 600
+            bucket = "api"
 
         client = scope.get("client")
         client_ip = client[0] if client else "unknown"
-        allowed, retry_after = await self.limiter.consume(f"{client_ip}:{path}", limit)
+        allowed, retry_after = await self.limiter.consume(f"{client_ip}:{bucket}", limit)
         if not allowed:
             response = JSONResponse(
                 {"detail": "Too many requests. Please try again shortly."},

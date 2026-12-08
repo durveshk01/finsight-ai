@@ -26,6 +26,34 @@ test("glob override preserves both synchronous and Promise-based Expo APIs", asy
   assert.deepEqual(globSync("**/*.png", { cwd: directory }), ["logo.png"]);
   assert.deepEqual(await glob("**/*.png", { cwd: directory }), ["logo.png"]);
 });
+test("legacy glob consumers can use callbacks, promisify and Jest's default import", async () => {
+  const legacyGlob = require("glob");
+  const { promisify } = require("node:util");
+  const { glob: modernGlob } = await import("glob");
+  const jestDefault = legacyGlob.__esModule ? legacyGlob.default : legacyGlob;
+  const opts = { cwd: directory };
+  const byCallback = promisify(legacyGlob);
+  assert.doesNotThrow(() => require("test-exclude"));
+  assert.deepEqual(await byCallback("*.png", opts), ["logo.png"]);
+  assert.deepEqual(await byCallback("package.json"), ["package.json"]);
+  assert.deepEqual(await legacyGlob("*.png", opts), ["logo.png"]);
+  assert.deepEqual(jestDefault.sync("*.png", opts), ["logo.png"]);
+  await assert.rejects(byCallback(null, opts), TypeError);
+  assert.deepEqual(await modernGlob("*.png", opts), ["logo.png"]);
+});
+test("Expo extracts and hashes a native template with tar 8", async () => {
+  const { createHash } = require("node:crypto");
+  const { createReadStream } = require("node:fs");
+  const { extractNpmTarballAsync } = require("../node_modules/expo/node_modules/@expo/cli/build/src/utils/npm.js");
+  const archive = path.join(directory, "template.tgz");
+  const project = path.join(directory, "project");
+  await fs.mkdir(path.join(directory, "package"));
+  await fs.writeFile(path.join(directory, "package", "gitignore"), "build/");
+  await require("tar").create({ cwd: directory, file: archive, gzip: true }, ["package/gitignore"]);
+  const digest = await extractNpmTarballAsync(createReadStream(archive), { cwd: project, checksumAlgorithm: "sha256" });
+  assert.equal(digest, createHash("sha256").update(await fs.readFile(archive)).digest("hex"));
+  assert.equal(await fs.readFile(path.join(project, ".gitignore"), "utf8"), "build/");
+});
 test("deepmerge patch blocks prototype poisoning in both operands and nested objects", () => {
   const poison = JSON.parse('{"__proto__":{"isAdmin":true},"nested":{"__proto__":{"isAdmin":true}}}');
   for (const value of [deepmerge(poison, {}), deepmerge({}, poison), deepmerge(Object.create(null), poison)]) {

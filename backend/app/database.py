@@ -3,11 +3,10 @@ import re
 from collections.abc import Generator
 from pathlib import Path
 
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./finsight.db")
@@ -32,7 +31,7 @@ def database_url_for_schema(database_url: str) -> str:
 
 ENGINE_DATABASE_URL = database_url_for_schema(DATABASE_URL)
 connect_args = {"check_same_thread": False} if ENGINE_DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(ENGINE_DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
+engine = create_engine(ENGINE_DATABASE_URL, pool_pre_ping=True, connect_args=connect_args, hide_parameters=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
@@ -140,18 +139,34 @@ def _adopt_legacy_database(database_url: str) -> bool:
 
 
 def migrate_database() -> None:
+    from alembic import command
+    from alembic.config import Config
+
     backend_root = Path(__file__).resolve().parents[1]
-    database_url = os.getenv("DATABASE_URL", DATABASE_URL)
+    database_url = os.getenv("DATABASE_URL_UNPOOLED") or os.getenv("DATABASE_URL", DATABASE_URL)
     engine_url = database_url_for_schema(database_url)
-    if DATABASE_SCHEMA and not engine_url.startswith("sqlite"):
-        with engine.begin() as connection:
-            connection.exec_driver_sql(f'CREATE SCHEMA IF NOT EXISTS "{DATABASE_SCHEMA}"')
     config = Config(str(backend_root / "alembic.ini"))
     config.set_main_option("script_location", str(backend_root / "migrations").replace("%", "%%"))
     config.set_main_option("sqlalchemy.url", engine_url.replace("%", "%%"))
-    if _adopt_legacy_database(engine_url):
-        command.stamp(config, "f3dd8e733358")
-    command.upgrade(config, "head")
+
+    def upgrade():
+        if _adopt_legacy_database(engine_url):
+            command.stamp(config, "f3dd8e733358")
+        command.upgrade(config, "head")
+
+    if make_url(engine_url).get_backend_name() != "postgresql":
+        upgrade()
+        return
+
+    # Independent API instances can start together during a rolling deployment.
+    # Hold the lock across Alembic's own connections. NullPool releases it on disconnect.
+    migration_lock = create_engine(engine_url, poolclass=NullPool, isolation_level="AUTOCOMMIT", hide_parameters=True)
+    with migration_lock.connect() as connection:
+        connection.execute(text("SELECT pg_advisory_lock(hashtextextended(:namespace, 0))"),
+                           {"namespace": f"finsight:migrations:{DATABASE_SCHEMA}"})
+        if DATABASE_SCHEMA:
+            connection.exec_driver_sql(f'CREATE SCHEMA IF NOT EXISTS "{DATABASE_SCHEMA}"')
+        upgrade()
 
 
 class Base(DeclarativeBase):

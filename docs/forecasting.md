@@ -16,13 +16,19 @@ Runway uses trailing **90 calendar days** of net completed operating burn. No tr
 
 ## Server-side engine
 
-`backend/app/forecasting.py` aggregates dated values onto a daily calendar. It offers Seasonal Naïve, Moving Average, Simple Exponential Smoothing, Holt-Winters, and ARIMA; Gradient Boosting/XGBoost candidates require at least 60 observations, and SARIMA requires sufficiently long training windows of at least 180 observations. XGBoost has a scikit-learn fallback when unavailable. Failed/convergence-ineligible models are excluded or fall back to a moving average.
+`backend/app/forecasting.py` receives SQL daily aggregates for up to 1,095 calendar days ending on the reporting date. Days without completed entries contribute zero recorded activity. Predictions begin the following day, including when the most recent transaction is old. It offers Seasonal Naïve, Moving Average, Simple Exponential Smoothing, Holt-Winters, and ARIMA; Gradient Boosting/XGBoost candidates require at least 60 observations, and SARIMA requires sufficiently long training windows of at least 180 observations. XGBoost has a scikit-learn fallback when unavailable. Failed/convergence-ineligible models are excluded or fall back to a moving average.
 
-For eligible series with at least 45 calendar observations, expanding chronological folds score out-of-sample predictions. The candidate with the lowest defined WAPE is selected; MAE/RMSE and non-zero-actual MAPE are also returned. Random splitting is not used. Model names alone do not indicate that every candidate was successfully evaluated for a particular workspace.
+For positive series with at least six distinct observed days and 45 calendar days of history, expanding chronological folds score out-of-sample predictions. The candidate with the lowest defined WAPE is selected; MAE/RMSE and non-zero-actual MAPE are also returned. Recursive candidates use earlier predictions for later steps in each holdout. The held-out observations are reserved for scoring. Model names alone do not indicate that every candidate was successfully evaluated for a particular workspace.
 
 For short/non-positive series or explicitly simple forecasts, the engine returns a moving-average baseline with **`validation_folds: 0`**. Its descriptive metrics are not an out-of-sample accuracy claim. Empty input returns zero baseline predictions with insufficient-data status and no invented metrics.
 
 Descriptive uncertainty bands use empirical residual spread and widen with horizon; they are not guaranteed coverage. The cash-flow API combines forecast streams with known obligations/scenario assumptions and reports projected reserve breaches. Consolidated opening cash comes from business settings and completed operating activity, not the sum of independently allocated account opening balances.
+
+The synchronous and Celery training paths accept the same 7–365 day horizon and save dated predictions, model metrics and history to the workspace database. The chosen horizon and reporting date are part of the forecast cache key.
+
+## Ledger questions
+
+Ledger questions report completed activity for the requested period. The assistant can compare revenue, spending and net operating cash flow or identify the largest expense category. Its optional model selects a metric and period. Financial totals come from database aggregates, including when optional language interpretation is unavailable for general phrasing.
 
 ## Verification/reporting
 

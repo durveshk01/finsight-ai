@@ -4,6 +4,7 @@ import NetInfo from "@react-native-community/netinfo";
 import * as Crypto from "expo-crypto";
 import { AccountInput, Business, InvoiceInput, OfflineMutation, PaymentInput, Session, Snapshot, TransactionInput, WorkspaceData } from "../types";
 import { MobileStorage } from "../services/storage";
+import { apiRequest } from "../services/api";
 import { SyncResult, syncService } from "../services/sync";
 import { addMutation, materializeWorkspace } from "../services/workspace";
 import { errorMessage, toMinor } from "../services/money";
@@ -67,9 +68,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    const previous = active.current;
     active.current = null;
     setSession(null); setWorkspace(null); setNeedsSignIn(false); setSyncing(false); setStartupError(null);
     await MobileStorage.clearSession();
+    if (previous?.mode === "cloud" && previous.token && previous.apiUrl) {
+      // Offline sign-out always clears device credentials. Online sessions also revoke the token.
+      void apiRequest(previous.apiUrl, "/api/auth/logout", {}, previous).catch(() => undefined);
+    }
   }, []);
 
   const syncNow = useCallback(async (): Promise<SyncResult> => {

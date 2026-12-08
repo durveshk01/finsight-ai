@@ -6,6 +6,7 @@ import { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { Button, Card, Heading, Notice, Screen, s, useAction } from "../components/ui";
 import { useWorkspace } from "../context/WorkspaceContext";
 import { MainTabParamList, RootStackParamList } from "../navigation/RootNavigator";
+import appConfig from "../../app.json";
 
 type Props = CompositeScreenProps<BottomTabScreenProps<MainTabParamList, "More">, NativeStackScreenProps<RootStackParamList>>;
 
@@ -23,6 +24,6 @@ export function MoreScreen({ navigation }: Props) {
     <Card><Button title="Workspace settings & accounts" testID="open-settings" variant="secondary" onPress={() => navigation.navigate("Settings")} /><Text style={s.muted}>Opening cash, reserve target, currency, and transfer accounts.</Text></Card>
     {action.error ? <Notice error text={action.error} /> : null}
     <Button title={session.mode === "local" ? "Close workspace" : "Sign out"} testID="sign-out" variant="secondary" disabled={syncing} busy={action.busy} onPress={logout} />
-    <Text style={s.muted}>FinSight AI 1.1.0 · calculations run on your device. Cloud data is sent only to the API you configure. Local app data is protected by the OS sandbox; bearer tokens use the device keystore.</Text>
+    <Text style={s.muted}>FinSight AI {appConfig.expo.version} · calculations run on your device. Cloud data is sent only to the API you configure. The OS sandbox protects local records and the device keystore protects session tokens.</Text>
   </Screen>;
 }

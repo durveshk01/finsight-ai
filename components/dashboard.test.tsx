@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Dashboard from "./dashboard";
 
@@ -35,9 +35,9 @@ describe("FinSight sign in", () => {
     localStorage.setItem("finsight-business", "1");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 401 })));
     render(<Dashboard />);
-    await vi.waitFor(() => expect(localStorage.getItem("finsight-token")).toBeNull());
+    await waitFor(() => expect(localStorage.getItem("finsight-token")).toBeNull());
     expect(localStorage.getItem("finsight-business")).toBeNull();
-    expect(screen.getByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
   });
 
   it("loads the authenticated workspace and opens accounts and invoices", async () => {
@@ -46,7 +46,7 @@ describe("FinSight sign in", () => {
     const overview = {
       business: { id: 1, name: "Test business", currency: "INR", is_demo: false, opening_cash: "1000", minimum_reserve: "100" },
       period: { months: 6, start: "2026-06-01", end: "2026-11-02" },
-      kpis: { revenue: 0, expenses: 0, net_cash_flow: 0, current_cash: 1000, profit_margin_pct: null, cash_margin_pct: 0, cash_runway_days: null, monthly_revenue_growth_pct: 0, monthly_expense_growth_pct: 0, expense_to_revenue_pct: 0, accounts_receivable: 0, accounts_payable: 0, working_capital: 1000, average_monthly_burn: 0 },
+      kpis: { revenue: 0, expenses: 0, net_cash_flow: 0, current_cash: 1000, profit_margin_pct: null, cash_margin_pct: null, cash_runway_days: null, monthly_revenue_growth_pct: 0, monthly_expense_growth_pct: 0, expense_to_revenue_pct: 0, accounts_receivable: 0, accounts_payable: 0, working_capital: 1000, average_monthly_burn: 0 },
       monthly: [], expense_categories: [], revenue_categories: [{ category: "Service Revenue", amount: 75, share_pct: 75 }, { category: "Sales Revenue", amount: 25, share_pct: 25 }], recent_transactions: [], upcoming_obligations: [], insights: [],
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -62,6 +62,7 @@ describe("FinSight sign in", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     render(<Dashboard />);
+    expect(await screen.findByText("No revenue in period")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "Category mix" }));
     expect(screen.getByRole("table", { name: "Revenue categories" })).toHaveTextContent("Service Revenue");
     expect(screen.getByText("75.0%")).toBeInTheDocument();
@@ -108,7 +109,7 @@ describe("FinSight sign in", () => {
     const overview = {
       business: { id: 1, name: "Test business", currency: "INR", is_demo: false, opening_cash: "1000", minimum_reserve: "100" },
       period: { months: 6, start: "2026-06-01", end: "2026-11-02" },
-      kpis: { revenue: 0, expenses: 0, net_cash_flow: 0, current_cash: 1000, profit_margin_pct: null, cash_margin_pct: 0, cash_runway_days: null, monthly_revenue_growth_pct: 0, monthly_expense_growth_pct: 0, expense_to_revenue_pct: 0, accounts_receivable: 0, accounts_payable: 0, working_capital: 1000, average_monthly_burn: 0 },
+      kpis: { revenue: 0, expenses: 0, net_cash_flow: 0, current_cash: 1000, profit_margin_pct: null, cash_margin_pct: null, cash_runway_days: null, monthly_revenue_growth_pct: 0, monthly_expense_growth_pct: 0, expense_to_revenue_pct: 0, accounts_receivable: 0, accounts_payable: 0, working_capital: 1000, average_monthly_burn: 0 },
       monthly: [], expense_categories: [], recent_transactions: [], upcoming_obligations: [], insights: [],
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
