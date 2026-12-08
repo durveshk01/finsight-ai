@@ -130,6 +130,9 @@ def test_sync_validates_tenants_roles_accounts_and_mutation_data(client, account
     viewer = {**other_headers, "X-Business-Id": str(account["business"]["id"])}
     assert client.post("/api/sync/pull", headers=viewer, json={"since_seq": 0}).json()["role"] == "viewer"
     assert push(client, viewer, "transaction", "create", transaction_data()).status_code == 403
+    assert client.get("/api/forecasts/revenue?horizon=7", headers=viewer).status_code == 200
+    assert client.get("/api/forecasts/history", headers=headers).json() == []
+    assert client.post("/api/forecasts/generate", headers=viewer, json={"horizon": 7}).status_code == 403
     assert client.get("/api/transactions", headers=headers).json()["total"] == 0
 
 

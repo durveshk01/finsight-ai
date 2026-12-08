@@ -13,3 +13,11 @@ mobile
 **/*.p12
 **/*.pem
 **/*.log
+out/
+build/
+coverage/
+**/*.pfx
+**/*.key
+**/*.dump
+**/*.pgdump
+**/*.sqlite*

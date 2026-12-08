@@ -18,7 +18,7 @@ body {
   margin: 0;
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
@@ -33,16 +33,21 @@ button:disabled { cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
-::selection { background: #cbe8d8; }
+::selection { background: #b6e6cf; color: #10291d; }
 .dark {
-  --background: #111915;
-  --surface: #18211c;
-  --foreground: #e8efeb;
-  --muted: #9aa9a0;
-  --line: #2b3931;
-  --green-soft: #203b2e;
+  color-scheme: dark;
+  --background: #101815;
+  --surface: #182420;
+  --foreground: #eef6f1;
+  --muted: #a9bab1;
+  --line: #32453b;
+  --green: #89ddac;
+  --green-soft: #243e31;
 }
-.card { border: 1px solid var(--line); background: var(--surface); border-radius: 14px; }
+.card { min-width: 0; border: 1px solid var(--line); background: var(--surface); border-radius: 14px; }
+main, main .grid > *, fieldset { min-width: 0; }
+table { font-variant-numeric: tabular-nums; }
+input, select, textarea { max-width: 100%; }
 .soft-shadow { box-shadow: 0 2px 7px rgba(26, 51, 39, .035), 0 14px 28px rgba(26, 51, 39, .025); }
 .thin-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
 .thin-scrollbar::-webkit-scrollbar-thumb { background: #c9d4ce; border-radius: 12px; }

@@ -23,6 +23,7 @@ def test_health_reports_database_outage_without_details(client: TestClient):
     try:
         response = client.get("/health")
         assert response.status_code == 503
+        assert client.get("/api/health").status_code == 503
         assert response.json() == {"detail": "Database unavailable"}
     finally:
         app.dependency_overrides[get_db] = original
@@ -117,7 +118,8 @@ def test_decimal_kpis_open_obligations_and_reserve_settings(client: TestClient, 
 
 def test_import_preview_duplicate_detection_and_exports(client: TestClient, account):
     headers = auth(account)
-    csv_data = b"date,amount,type,category,description\n2026-03-01,500,income,Sales Revenue,New sale\n2026-03-02,not-money,expense,Rent,Invalid row\n"
+    csv_data = (f"date,amount,type,category,description\n{date.today()},500,income,Sales Revenue,New sale\n"
+                f"{date.today()},not-money,expense,Rent,Invalid row\n").encode()
     preview = client.post("/api/transactions/import/preview", headers=headers, files={"file": ("bank.csv", csv_data, "text/csv")})
     assert preview.status_code == 200, preview.text
     assert preview.json()["valid_count"] == 1
@@ -433,5 +435,41 @@ def test_flexible_overview_date_filters_and_period_comparisons(client: TestClien
     assert res_7d.status_code == 200
     assert res_7d.json()["period"]["preset"] == "last_7_days"
     assert "period_revenue_growth_pct" in res_7d.json()["kpis"]
+
+
+def test_imports_follow_ledger_validation_and_sync_journal(client, account):
+    headers = auth(account)
+    row = {"kind": "expense", "category": "Books", "amount": "2.50", "date": date.today().isoformat()}
+    client.post("/api/transactions", headers=headers, json={**row, "description": "Earlier entry"}).raise_for_status()
+    cursor = client.post("/api/sync/pull", headers=headers, json={"since_seq": 0}).json()["latest_seq"]
+    result = client.post("/api/transactions/import/confirm", headers=headers, json={"rows": [
+        {**row, "date": (date.today() + timedelta(days=1)).isoformat()}, {**row, "description": "New entry"}]})
+    assert result.json()["imported"] == 1 and len(result.json()["errors"]) == 1
+    changes = client.post("/api/sync/pull", headers=headers, json={"since_seq": cursor}).json()["changes"]
+    assert [change["entity_type"] for change in changes] == ["transaction"]
+    assert client.post("/api/transactions/import/confirm", headers=headers, json={"rows": None}).status_code == 422
+
+
+def test_profile_assistant_and_logout(client, account):
+    headers = auth(account)
+    assert client.patch("/api/auth/me", headers=headers, json={"name": "  Taylor Smith  "}).json()["name"] == "Taylor Smith"
+    assert client.post("/api/assistant/query", headers=headers, json={"text": "Revenue"}).json()["status"] == "empty"
+    assert client.post("/api/assistant/query", headers={**headers, "X-Business-Id": "999999"}, json={"text": "Revenue"}).status_code == 404
+    assert client.post("/api/auth/logout", headers=headers).status_code == 200
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
+
+
+def test_filtered_csv_includes_every_matching_page(client, account):
+    import csv
+    from io import StringIO
+    headers = auth(account)
+    row = {"kind": "expense", "category": "Books", "amount": "2.50", "date": date.today().isoformat()}
+    entries = [{**row, "description": f"Receipt {i}"} for i in range(103)]
+    result = client.post("/api/transactions/import/confirm", headers=headers, json={"rows": entries})
+    assert result.json()["imported"] == 103
+    response = client.get("/api/transactions/export.csv?category=Books", headers=headers)
+    assert len(list(csv.DictReader(StringIO(response.text)))) == 103
+    assert client.get("/api/transactions?sort=unsupported", headers=headers).status_code == 422
+    assert len(list(csv.DictReader(StringIO(client.get("/api/transactions/export.csv?kind=income", headers=headers).text)))) == 0
 
 

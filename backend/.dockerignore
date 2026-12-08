@@ -9,3 +9,7 @@ __pycache__
 *.p12
 .pytest_cache
 tests
+**/*.pfx
+**/*.key
+**/*.dump
+**/*.pgdump

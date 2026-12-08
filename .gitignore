@@ -38,3 +38,9 @@ mobile/.signing/
 *.keystore
 *.apk
 *.aab
+*.p12
+*.pfx
+*.pem
+*.key
+*.dump
+*.pgdump

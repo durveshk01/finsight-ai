@@ -2,12 +2,15 @@
 
 ```mermaid
 flowchart TD
-  Web["Next.js 16 / React 19 web"] -->|Authenticated REST| API["FastAPI 1.1 / SQLAlchemy"]
+  Web["Next.js 16 / React 19 web"] -->|Authenticated REST| API["FinSight API 1.1 / FastAPI / SQLAlchemy"]
   Mobile["React Native 0.81 / Expo SDK 54"] --> Local["App-private financial snapshots and local drafts"]
   Mobile --> Secure["SecureStore bearer tokens"]
   Mobile -->|Cloud mode only: HTTPS protocol 2| API
   API --> DB["PostgreSQL or development SQLite / Alembic"]
-  API --> Worker["Optional Celery / Redis forecasting services"]
+  API --> Redis["Optional Redis broker and rate limits"]
+  Redis --> Worker["Celery forecasting worker"]
+  Worker --> DB
+  API -. Question text for optional intent selection .-> Model["OpenAI"]
 ```
 
 ## Financial and tenant boundaries
@@ -17,6 +20,16 @@ API reads/writes require authenticated business membership and are scoped by `bu
 Ledger amounts use database `NUMERIC(16, 2)` and Python Decimal; native monetary arithmetic uses safe integer minor units. Native inputs support two decimals and at most 12 whole-number digits. Same-currency, active, owned accounts are required. Transfers use `account_id` and `to_account_id`, moving account balances without changing consolidated operating cash, revenue, or expenses.
 
 Consolidated operating cash is business opening cash + completed operating receipts − completed spending. Account opening balances are allocations, not another opening-cash contribution. Invoices are obligations until settled; a settlement reduces outstanding invoice balance and posts one ledger entry. Payment-linked entries and paid invoices have protected edit/delete semantics.
+
+## Web sessions, financial calculations and the assistant
+
+The browser stores its bearer token and selected business in local storage. API calls attach the bearer and business headers. A server-side signature and expiration check, database-backed revocation and membership lookup protect financial reads. Tokens expire after 24 hours. Online logout revokes the individual session. Offline logout clears local credentials. The server can only revoke a token when it receives the request.
+
+The ledger service calculates cash, operating totals and monthly series. Every invoice's remaining amount takes precedence over a pending entry with the same reference and direction, including fully settled invoices. Calendar and category summaries group records in SQL. A filtered CSV export streams batches of 250 rows.
+
+Statement previews parse bounded CSV/XLSX/XLS files. Confirmation validates the common transaction contract, checks duplicates on the submitted dates, and applies accepted rows with the ordinary ledger writer inside the business write lock. A rejected row can roll back to its savepoint while accepted rows and their journal entries commit together.
+
+The assistant classifies a question into a fixed metric and period, then queries completed transactions in the selected business. Common phrases resolve locally. Optional model calls include the user's question and classification schema. The application supplies all amounts, comparison periods and currency. Statistical forecasts use the Python forecasting engine independently of the language provider.
 
 ## Native workspace/storage architecture
 
@@ -55,6 +68,6 @@ Failures retain queued drafts with actionable notices. Write permission revocati
 
 ## Migrations and verification
 
-Startup runs Alembic rather than unrestricted runtime schema alteration. `0003_mobile_sync` follows `f3dd8e733358`, adds durable acknowledgements/hashes, tenant cursor constraints/indexes, and transfer linkage, and adopts legacy unversioned journals while retaining events. Legacy application databases are stamped at the predecessor and upgraded.
+Startup runs Alembic rather than unrestricted runtime schema alteration. `0003_mobile_sync` follows `f3dd8e733358`, adds durable acknowledgements/hashes, tenant cursor constraints/indexes, and transfer linkage, and adopts legacy unversioned journals while retaining events. Legacy application databases are stamped at the predecessor and upgraded. Migration `0004_revoked_sessions` adds the digest of a signed-out session and its expiry index. PostgreSQL API startups serialize migrations with a namespace-specific advisory lock.
 
 Backend tests cover migrations, tenant/role protections, partial-batch rollback, pagination, concurrent writers, and exactly-once payment retries. Mobile tests cover financial semantics, actual React Native rendering, persistence/isolation, imports/exports, protocol compatibility, and conflict handling. APK verification separately exercises real Android modules and native files; see [the mobile guide](../mobile/README.md).

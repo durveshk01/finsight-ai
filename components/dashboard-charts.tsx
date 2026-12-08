@@ -128,7 +128,7 @@ export function DashboardCharts({
           <div className="card soft-shadow p-5 sm:p-6">
             <div className="mb-4 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-semibold text-[var(--foreground)]">1. Revenue vs Expenses</h3>
+                <h3 className="text-sm font-semibold text-[var(--foreground)]">Revenue vs Expenses</h3>
                 <p className="text-xs text-[var(--muted)]">Monthly completed income vs completed spending</p>
               </div>
             </div>
@@ -151,7 +151,7 @@ export function DashboardCharts({
           <div className="card soft-shadow p-5 sm:p-6">
             <div className="mb-4 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-semibold text-[var(--foreground)]">2. Net Cash Flow Trend</h3>
+                <h3 className="text-sm font-semibold text-[var(--foreground)]">Net Cash Flow Trend</h3>
                 <p className="text-xs text-[var(--muted)]">Net monthly operating cash flow (Inflow − Outflow)</p>
               </div>
             </div>
@@ -185,7 +185,7 @@ export function DashboardCharts({
           <div className="card soft-shadow p-5 sm:p-6">
             <div className="mb-4 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-semibold text-[var(--foreground)]">3. Projected Daily Cash Balance</h3>
+                <h3 className="text-sm font-semibold text-[var(--foreground)]">Projected Daily Cash Balance</h3>
                 <p className="text-xs text-[var(--muted)]">Operating liquidity vs minimum reserve threshold</p>
               </div>
               <div className="text-right text-xs">
@@ -211,7 +211,7 @@ export function DashboardCharts({
           <div className="card soft-shadow p-5 sm:p-6">
             <div className="mb-4 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-semibold text-[var(--foreground)]">10. Forecasted Cash Flow Bands</h3>
+                <h3 className="text-sm font-semibold text-[var(--foreground)]">Forecasted Cash Flow Bands</h3>
                 <p className="text-xs text-[var(--muted)]">Projected cash position with empirical error bounds</p>
               </div>
             </div>
@@ -246,7 +246,7 @@ export function DashboardCharts({
         <div className="card soft-shadow p-5 sm:p-6">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-semibold text-[var(--foreground)]">9. Receivables vs Payables (Working Capital Obligations)</h3>
+              <h3 className="text-sm font-semibold text-[var(--foreground)]">Receivables vs Payables (Working Capital Obligations)</h3>
               <p className="text-xs text-[var(--muted)]">Pending customer cash inflows vs upcoming supplier cash outflows</p>
             </div>
             <div className="flex gap-4 text-xs">
@@ -291,7 +291,7 @@ export function DashboardCharts({
           {/* Chart 4 & 5: Monthly Revenue & Expense Growth */}
           <div className="card soft-shadow p-5 sm:p-6">
             <div className="mb-4">
-              <h3 className="text-sm font-semibold text-[var(--foreground)]">4 & 5. Monthly Revenue & Expense Levels</h3>
+              <h3 className="text-sm font-semibold text-[var(--foreground)]">Monthly Revenue & Expense Levels</h3>
               <p className="text-xs text-[var(--muted)]">Historical side-by-side comparison per reporting month</p>
             </div>
             <div className="h-[280px] w-full">
@@ -313,7 +313,7 @@ export function DashboardCharts({
           <div className="card soft-shadow p-5 sm:p-6">
             <div className="mb-4 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-semibold text-[var(--foreground)]">8. Cash Runway Projection</h3>
+                <h3 className="text-sm font-semibold text-[var(--foreground)]">Cash Runway Projection</h3>
                 <p className="text-xs text-[var(--muted)]">Projected runway depletion based on trailing net burn</p>
               </div>
               <div className="text-xs">

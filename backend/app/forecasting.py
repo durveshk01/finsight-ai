@@ -4,6 +4,7 @@ import copy
 import warnings
 from datetime import date, timedelta
 from functools import lru_cache
+from importlib.util import find_spec
 from math import sqrt
 
 import numpy as np
@@ -35,7 +36,9 @@ def _candidate_models(train_length: int) -> list[str]:
     if train_length >= 180:
         candidates.append("SARIMA")
     if train_length >= 60:
-        candidates.extend(["Gradient boosting", "XGBoost"])
+        candidates.append("Gradient boosting")
+        if find_spec("xgboost") is not None:
+            candidates.append("XGBoost")
     return candidates
 
 
@@ -92,17 +95,14 @@ def _predict_walk_forward(series: pd.Series, train_end: int, horizon: int, model
         X = np.asarray([_features(series, i) for i in range(1, train_end)])
         y = train.to_numpy()[1:]
         if model_name == "XGBoost":
-            try:
-                from xgboost import XGBRegressor
-                model = XGBRegressor(n_estimators=100, max_depth=3, learning_rate=0.04,
-                                     objective="reg:squarederror", n_jobs=1, verbosity=0)
-            except ImportError:
-                model = HistGradientBoostingRegressor(max_iter=100, max_leaf_nodes=15, l2_regularization=2)
+            from xgboost import XGBRegressor
+            model = XGBRegressor(n_estimators=100, max_depth=3, learning_rate=0.04,
+                                 objective="reg:squarederror", n_jobs=1, verbosity=0)
         else:
             model = HistGradientBoostingRegressor(max_iter=100, max_leaf_nodes=15, l2_regularization=2)
         model.fit(X, y)
         predictions = []
-        working = series.copy()
+        working = train.copy()
         for _ in range(horizon):
             idx = len(working)
             next_date = working.index[-1] + pd.Timedelta(days=1)
@@ -116,29 +116,27 @@ def _predict_walk_forward(series: pd.Series, train_end: int, horizon: int, model
     return _predict_walk_forward(series, train_end, horizon, "Moving average")
 
 
-def forecast_daily(points: list[tuple[date, float]], horizon: int = 30, simple: bool = False) -> dict:
-    key = tuple(sorted((point_date, float(value)) for point_date, value in points))
-    return copy.deepcopy(_cached_forecast(key, horizon, simple))
+def forecast_daily(points: list[tuple[date, float]], horizon: int = 30, simple: bool = False, as_of: date | None = None) -> dict:
+    as_of = as_of or date.today()
+    first = as_of - timedelta(days=1094)
+    key = tuple(sorted((day, float(value)) for day, value in points if first <= day <= as_of))
+    return copy.deepcopy(_cached_forecast(key, horizon, simple, as_of))
 
 
 @lru_cache(maxsize=128)
-def _cached_forecast(points: tuple[tuple[date, float], ...], horizon: int, simple: bool) -> dict:
-    return _forecast_daily_uncached(list(points), horizon, simple)
-
-
-def _forecast_daily_uncached(points: list[tuple[date, float]], horizon: int, simple: bool) -> dict:
+def _cached_forecast(points: tuple[tuple[date, float], ...], horizon: int, simple: bool, as_of: date) -> dict:
     if not points:
-        today = date.today()
-        dates = [today + timedelta(days=i + 1) for i in range(horizon)]
+        dates = [as_of + timedelta(days=i + 1) for i in range(horizon)]
         return {"selected_model": "Moving average (limited data)", "status": "insufficient_data", "training_start": None,
                 "training_end": None, "validation_folds": 0, "metrics": [],
                 "predictions": [{"date": d.isoformat(), "value": 0.0, "lower": 0.0, "upper": 0.0} for d in dates]}
     frame = pd.DataFrame(points, columns=["date", "value"])
     frame["date"] = pd.to_datetime(frame["date"])
     series = frame.groupby("date")["value"].sum().sort_index()
-    full_idx = pd.date_range(series.index.min(), series.index.max(), freq="D")
+    observed_days = len(series)
+    full_idx = pd.date_range(series.index.min(), as_of, freq="D")
     series = series.reindex(full_idx, fill_value=0.0).astype(float)
-    if simple or len(series) < 45 or float(series.sum()) <= 0:
+    if simple or len(series) < 45 or observed_days < 6 or float(series.sum()) <= 0:
         level = max(0.0, float(series.tail(30).mean()))
         residual = np.abs(series.tail(30).to_numpy() - level)
         margin = float(np.quantile(residual, .9)) if len(residual) else 0.0
@@ -160,7 +158,7 @@ def _forecast_daily_uncached(points: list[tuple[date, float]], horizon: int, sim
             failed = False
             try:
                 for origin in origins:
-                    if candidate == "SARIMA" and origin < 180:
+                    if (candidate == "SARIMA" and origin < 180) or (candidate in {"XGBoost", "Gradient boosting"} and origin < 60):
                         continue
                     predicted = _predict_walk_forward(series, origin, min(test_size, len(series) - origin), candidate)
                     actual_segments.append(series.iloc[origin:origin + len(predicted)].to_numpy())

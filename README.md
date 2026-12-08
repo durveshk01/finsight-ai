@@ -2,105 +2,85 @@
 
 [![FinSight CI](https://github.com/durveshk01/finsight-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/durveshk01/finsight-ai/actions/workflows/ci.yml)
 
-Financial activity, invoices, cash-flow planning, and an offline-first Android app. The stack is Next.js 16 / React 19, FastAPI / Python 3.12, SQLAlchemy / Alembic, and React Native 0.81 / Expo SDK 54. PostgreSQL is supported for hosted deployments; SQLite works for standalone development. Redis/Celery provide optional background services.
+FinSight is a cash-basis financial workspace for a business. Record income, expenses, transfers and invoices, reconcile a bank statement, explore trends, and project cash against a minimum reserve. The web client and the offline-first Android client share a tenant-scoped FastAPI service.
 
-## What is implemented
+**Release status, 8 December 2026.** The candidate has local build, browser, financial-service and mobile test evidence. Publication, production infrastructure and authenticated live verification are outstanding. [Release verification](docs/release-verification.md)
 
-- **Web:** authenticated business workspaces, ledger management and date filtering, account transfers, invoice ageing and partial payments, actual financial charts, exports, and server forecasting. The landing-page calculator is explicitly illustrative.
-- **Android 1.1.0:** local workspace creation/resume, cloud registration/sign-in/business selection, persistent transaction CRUD and transfers, invoices and payments, accounts/settings, analytics, on-device forecasts/scenarios, sync status/conflicts, and real PDF/XLSX/CSV/JSON sharing and CSV/backup import.
-- **Financial integrity:** two-decimal money, completed receipts/spending, opening cash added once, transfers excluded from operating revenue/expense, same-currency account validation, and payment-linked ledger entries protected from ordinary editing/deletion.
-- **Sync protocol 2:** tenant-scoped ordering, retryable mutation acknowledgements, ID reconciliation, paginated deltas, permission refresh, and retained failed drafts. Native cloud mode requires API 1.1.0 or later implementing protocol 2.
+## Features
 
-Device-only mode does not need an API and never reports cloud synchronization. Cloud mode sends records only to the HTTPS API the user configures. The Android app stores bearer tokens in SecureStore and financial records in app-private AsyncStorage.
+- Register a workspace, switch businesses, manage team roles, update a display name and sign out individual sessions.
+- Track accounts, transaction history, transfers, invoice ageing, partial payments and recurring obligations. Preview mapped CSV or Excel statements, review rejected rows, confirm imports and export the filtered ledger across pages.
+- Inspect completed activity by category and period, compare with prior activity, simulate scenarios and generate PDF, XLSX or CSV reports. Forecasts disclose their horizon, model and validation history.
+- Ask the ledger about revenue, spending, cash flow and the largest expense category. The API calculates amounts from the selected business. Supported phrases work locally. An optional server-side OpenAI connection interprets additional phrasing.
+- Use the Android app offline for ledger edits, invoices, scenarios, reports and backups, then synchronize a cloud workspace when connected. Device-only workspaces keep records on the device.
+- Explore an explicitly illustrative calculator in the product showcase. Registered businesses start with their own records.
 
-## Start locally
+## Local setup
 
-### Complete web/API stack
+### Docker Compose
 
-Copy `.env.example` to `.env`, then run:
+From the repository root, copy `.env.example` to `.env` and run the following command with Docker Compose v2.
 
 ```sh
 docker compose up --build
 ```
 
-Web: `http://localhost:3000`; API: `http://localhost:8000`; API documentation: `/docs`.
-With `SEED_DEMO=true`, the demo account is `demo@finsight.ai` / `Demo1234!`.
+Open `http://localhost:3000` for the web client, `http://localhost:8000/docs` for interactive API documentation and `http://localhost:8000/health` for database readiness. The Compose database uses a named PostgreSQL volume. The default Compose setup starts without sample activity. To explore the seeded development workspace, set `SEED_DEMO=true` and rebuild the web client. The demo login is `demo@finsight.ai` with password `Demo1234!`.
 
-### API without Docker
+### Standalone development
 
-From `backend/`, install `requirements.txt` into a Python 3.12 virtual environment, then:
+Use Node 24 for the web client and Python 3.12 for the API. Run these commands from `backend/` in an activated virtual environment.
 
 ```sh
-python -m alembic upgrade head
+python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload --port 8000
 ```
 
-On Windows, `py -3.12 -m ...` selects the tested Python version. Startup also applies migrations. Set `SEED_DEMO=false` for an empty workspace database. Hosted production requires a non-default JWT secret of at least 32 bytes.
+The API reads process environment variables and runs Alembic at startup. Standalone development defaults to `backend/finsight.db` when started in that directory. Set `SEED_DEMO=false` for a fresh workspace. Leave `REDIS_URL` unset to use synchronous forecasting and single-process rate limiting.
 
-### Web
-
-From the repository root, using Node 24:
+In a second terminal at the repository root, run the web development server.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Set `NEXT_PUBLIC_API_URL` to the API address when it is not `http://localhost:8000`.
+The web development default is `http://localhost:8000`. To use another API, set `NEXT_PUBLIC_API_URL` in the web build environment. Set `NEXT_PUBLIC_DEMO_ENABLED=false` when using an unseeded development API.
 
 ### Android
 
-Download the APK and matching checksum from [GitHub Releases](https://github.com/durveshk01/finsight-ai/releases), or build from `mobile/`:
+From `mobile/`, run `npm ci` and `npm start` for Expo development or `npm run build:android` for the signed release APK. Native builds require Java 21 and Android SDK/build-tools 36. The release target is Android 7.0/API 24 or later on arm64-v8a and x86_64. Cloud mode accepts the HTTPS address of a FinSight API with sync protocol 2. [Android setup, signing and verification](mobile/README.md)
+
+## Project structure
+
+| Path | Responsibility |
+| --- | --- |
+| `app/`, `components/`, `lib/` | Next.js 16 App Router, React 19 dashboard and showcase, Recharts, web financial utilities |
+| `backend/app/` | FastAPI routes, SQLAlchemy models, tenant authorization, ledger calculations, imports, assistant and forecast worker |
+| `backend/migrations/`, `backend/tests/` | Alembic schema history and Python service, API and migration tests |
+| `mobile/` | Expo SDK 54, React Native 0.81, Android builds, offline storage, sync protocol and native tests |
+| `tests/browser_journey.py` | Authenticated desktop, tablet and phone journeys against a running web/API stack |
+| `.github/workflows/` | CI, disposable database restore, signed Android builds and emulator verification |
+
+## Run checks
+
+From the repository root, run `npm run lint`, `npm run typecheck`, `npm run test:ui` and `npm run build`. This Windows environment used `npm run build -- --webpack`. Set the browser-visible API address before a production build.
+
+From `backend/`, target a disposable database. Run `python -m alembic upgrade head`, `python -m alembic check` and `python -m pytest -q`. From `mobile/`, run `npx expo install --check`, `npm run typecheck`, `npm test` and `npm run test:build-tools`.
+
+For browser integration, start the disposable Compose stack. Install Python Playwright and Chromium, then run the test from the repository root. It creates three QA workspaces. The optional restart applies to the local Compose API.
 
 ```sh
-npm ci
-npm run build:android
+python -m pip install playwright
+python -m playwright install chromium
+python tests/browser_journey.py --restart-api
 ```
 
-Local builds require Java 21 and Android SDK platform/build-tools 36. The helper generates native assets/projects, signs and verifies the APK, and writes `mobile/artifacts/FinSight-AI-1.1.0.apk` and its `.sha256` file. Supported devices: Android 7.0/API 24 or later, **arm64-v8a or x86_64**. See [the mobile guide](mobile/README.md) for signing, development, and installation details.
-
-## Verification
-
-From `backend/`:
-
-```sh
-python -m alembic upgrade head
-python -m alembic check
-python -m pytest -q
-```
-
-From the repository root:
-
-```sh
-npm run lint
-npm run typecheck
-npm run test:ui
-npm run build
-```
-
-If Windows application control blocks Next.js's native SWC binding, the installed CLI supports `npm run build -- --webpack`; this was the successful local production-build path.
-
-From `mobile/`:
-
-```sh
-npm run typecheck
-npx expo install --check
-npm test
-npm run test:build-tools
-npm audit --audit-level=moderate
-```
-
-The mobile unit/native-render suite mocks native modules. APK-level verification instead installs the signed release on a disposable Android emulator and exercises real forms, transfers, payments, files, document picking, restore, and restart persistence:
-
-```sh
-python scripts/verify-android.py --serial emulator-5554 --apk artifacts/FinSight-AI-1.1.0.apk
-```
-
-CI runs backend migrations/tests, web lint/types/tests/build, full mobile checks, a signed APK build, native APK workflows on Android API 29 and 35, and the PostgreSQL-backed Docker Compose smoke test. Check the workflow results and attached verification artifacts for the actual status.
+CI includes npm audits, pip-audit, a PostgreSQL schema check and a backup/restore check. Android emulator jobs use the APK built by the same CI run. [Release evidence and open gates](docs/release-verification.md)
 
 ## Documentation
 
-- [Architecture and sync protocol](docs/architecture.md)
-- [Deployment and release operations](docs/deployment.md)
-- [Forecasting methodology and limitations](docs/forecasting.md)
-- [Android mobile guide](mobile/README.md)
+- [Architecture, authentication and mobile synchronization](docs/architecture.md)
+- [API operations, imports and query semantics](docs/api.md)
+- [Forecasting methods and data requirements](docs/forecasting.md)
+- [Configuration, deployment, backups and troubleshooting](docs/deployment.md)

@@ -50,7 +50,8 @@ def test_application_migrates_a_fresh_database_and_is_idempotent(tmp_path, monke
         assert required_tables.issubset(set(inspect(engine).get_table_names()))
         with engine.connect() as connection:
             revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
-        assert revision == "0003_mobile_sync"
+        assert revision == "0004_revoked_sessions"
+        assert inspect(engine).has_table("revoked_sessions")
         assert {"account_id", "to_account_id", "category_id"}.issubset({column["name"] for column in inspect(engine).get_columns("transactions")})
         assert {"ack_json", "request_hash", "seq_num"}.issubset({column["name"] for column in inspect(engine).get_columns("sync_changes")})
         assert {constraint["name"] for constraint in inspect(engine).get_unique_constraints("sync_changes")} == {"uq_sync_changes_business_seq", "uq_sync_changes_business_mutation"}
@@ -106,7 +107,7 @@ def test_application_adopts_unversioned_legacy_database_without_losing_transacti
     engine = create_engine(database_url)
     try:
         with engine.connect() as connection:
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0003_mobile_sync"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0004_revoked_sessions"
             row = connection.execute(text(
                 "SELECT t.amount, t.category_id, c.name FROM transactions t "
                 "JOIN transaction_categories c ON c.id = t.category_id WHERE t.id = 1"

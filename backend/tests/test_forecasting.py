@@ -60,3 +60,19 @@ def test_model_selection_uses_multiple_expanding_window_folds():
     assert result["status"] == "trained"
     assert result["validation_folds"] == 3
     assert any(metric["selected"] for metric in result["metrics"])
+
+
+def test_recursive_predictions_are_independent_of_holdout_observations():
+    values = pd.Series(np.arange(90, dtype=float), index=pd.date_range("2026-01-01", periods=90))
+    changed = values.copy()
+    changed.iloc[65:] = 1_000_000
+    np.testing.assert_allclose(_predict_walk_forward(values, 65, 5, "Gradient boosting"),
+                               _predict_walk_forward(changed, 65, 5, "Gradient boosting"))
+
+
+def test_forecast_horizon_begins_after_reporting_date_even_with_stale_or_empty_history():
+    as_of = date(2026, 3, 6)
+    for points in ([], [(date(2026, 3, 1), 12.0)]):
+        result = forecast_daily(points, 7, as_of=as_of)
+        assert result["predictions"][0]["date"] == "2026-03-07"
+        assert result["predictions"][-1]["date"] == "2026-03-13"
