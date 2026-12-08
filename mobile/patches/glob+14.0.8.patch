@@ -1,0 +1,42 @@
+diff --git a/node_modules/glob/dist/commonjs/legacy.cjs b/node_modules/glob/dist/commonjs/legacy.cjs
+new file mode 100644
+index 0000000..55a8c1c
+--- /dev/null
++++ b/node_modules/glob/dist/commonjs/legacy.cjs
+@@ -0,0 +1,14 @@
++const modern = require("./index.min.js");
++
++// Jest 29, test-exclude and rimraf 3 use the callback-style CommonJS API.
++function legacyGlob(pattern, options, callback) {
++  if (typeof options === "function") {
++    callback = options;
++    options = undefined;
++  }
++  const result = modern.glob(pattern, options);
++  if (!callback) return result;
++  result.then(matches => callback(null, matches), callback);
++}
++
++module.exports = Object.assign(legacyGlob, modern);
+diff --git a/node_modules/glob/package.json b/node_modules/glob/package.json
+index 3becc3d..3ff5cd9 100644
+--- a/node_modules/glob/package.json
++++ b/node_modules/glob/package.json
+@@ -24,7 +24,7 @@
+       }
+     }
+   },
+-  "main": "./dist/commonjs/index.min.js",
++  "main": "./dist/commonjs/legacy.cjs",
+   "module": "./dist/esm/index.min.js",
+   "types": "./dist/commonjs/index.d.ts",
+   "exports": {
+@@ -46,7 +46,7 @@
+       },
+       "require": {
+         "types": "./dist/commonjs/index.d.ts",
+-        "default": "./dist/commonjs/index.min.js"
++        "default": "./dist/commonjs/legacy.cjs"
+       }
+     }
+   },

@@ -24,7 +24,8 @@ import zipfile
 
 PACKAGE = "ai.finsight.mobile"
 RECEIVER = "ai.finsight.verification"
-VERSION = "1.1.0"
+APP_CONFIG = json.loads((Path(__file__).resolve().parents[1] / "app.json").read_text(encoding="utf-8"))["expo"]
+VERSION = APP_CONFIG["version"]
 
 
 class Device:
@@ -313,7 +314,7 @@ def run(device, apk):
     device.command("install", "-r", receiver_output / "receiver.apk", timeout=90)
     device.command("install", "-r", apk, timeout=180)
     package = device.shell(f"dumpsys package {PACKAGE}")
-    assert "versionName=" + VERSION in package and "versionCode=2" in package
+    assert "versionName=" + VERSION in package and f"versionCode={APP_CONFIG['android']['versionCode']}" in package
     assert not re.search(r"flags=\[.*\bDEBUGGABLE\b", package), "Test the signed release APK"
     device.shell(f"pm clear {PACKAGE}")
     device.command("logcat", "-c")

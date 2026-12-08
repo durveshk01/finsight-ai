@@ -1,6 +1,6 @@
 # FinSight AI Android
 
-React Native 0.81.5 / React 19.1 / Expo SDK 54. Version **1.1.0**, Android version code **2**, package **`ai.finsight.mobile`**.
+React Native 0.81.5 / React 19.1 / Expo SDK 54. Version **1.1.1**, Android version code **3**, package **`ai.finsight.mobile`**.
 
 ## Install and start
 
@@ -73,8 +73,8 @@ npm run build:android
 
 The helper generates assets, prebuilds Android, configures release signing, assembles both 64-bit ABIs, checks APK signature/package/version/non-debuggable status and bundled Hermes/app code, and writes:
 
-- `artifacts/FinSight-AI-1.1.0.apk`
-- `artifacts/FinSight-AI-1.1.0.apk.sha256`
+- `artifacts/FinSight-AI-1.1.1.apk`
+- `artifacts/FinSight-AI-1.1.1.apk.sha256`
 
 Without external signing configuration, it creates/reuses ignored `.signing/finsight-release.p12` and `.signing/release.json`. Keep both privately backed up: later compatible Android updates require the same signing key. Never commit them.
 
@@ -93,7 +93,7 @@ Requires an authenticated GitHub CLI account with repository secret access. It t
 With a booted, rootable `default` or `google_apis` emulator (never a physical device):
 
 ```sh
-python scripts/verify-android.py --serial emulator-5554 --apk artifacts/FinSight-AI-1.1.0.apk
+python scripts/verify-android.py --serial emulator-5554 --apk artifacts/FinSight-AI-1.1.1.apk
 ```
 
 The verifier intentionally clears FinSight's emulator data, installs the signed APK, disables internet, creates named verification records through the UI, verifies transfers/payments and cash, generates and inspects native files/share sheets, picks CSV/JSON documents, edits/deletes/restores records, and checks restart/close/resume persistence. It stores screenshots, UI trees, files, logs, and `results.json` (including the tested APK's SHA-256) under `artifacts/verification/`.

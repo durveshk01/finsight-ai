@@ -1,6 +1,7 @@
 """Run against a disposable, fully started web/API stack with Python Playwright installed."""
 
 import argparse
+import os
 import secrets
 import subprocess
 import time
@@ -81,7 +82,8 @@ def journey(browser, base_url, width, height, restart_api=False):
             subprocess.run(["docker", "compose", "restart", "api"], check=True)
             for attempt in range(60):
                 try:
-                    with urlopen("http://localhost:8000/health", timeout=3) as response:
+                    port = int(os.environ.get("FINSIGHT_API_PORT", 8000))
+                    with urlopen(f"http://127.0.0.1:{port}/health", timeout=3) as response:
                         if response.status == 200:
                             break
                 except OSError:
