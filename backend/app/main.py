@@ -2,15 +2,18 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from . import models
 from .api import router
-from .database import SessionLocal, migrate_database
+from .database import SessionLocal, get_db, migrate_database
 from .rate_limit import RateLimiter, RateLimitMiddleware
 from .seed import seed_demo
-from .security import validate_security_settings
+from .security import is_production, validate_security_settings
 
 logger = logging.getLogger("finsight.startup")
 logger.setLevel(logging.INFO)
@@ -20,10 +23,12 @@ rate_limiter = RateLimiter(os.getenv("REDIS_URL"))
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     validate_security_settings()
+    if is_production() and not os.getenv("DATABASE_URL", "").strip():
+        raise RuntimeError("Set DATABASE_URL explicitly in production; refusing the development SQLite fallback")
     logger.info("Applying database migrations")
     migrate_database()
     logger.info("Database migrations complete")
-    if os.getenv("SEED_DEMO", "true").lower() == "true":
+    if os.getenv("SEED_DEMO", "false" if is_production() else "true").lower() == "true":
         with SessionLocal() as db:
             seed_demo(db)
         logger.info("Demo data check complete")
@@ -42,5 +47,9 @@ app.include_router(router)
 
 
 @app.get("/health")
-def health() -> dict:
+def health(db: Session = Depends(get_db)) -> dict:
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Database unavailable") from None
     return {"status": "ok", "service": "finsight-api"}

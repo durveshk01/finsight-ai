@@ -4,19 +4,20 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from app.database import Base, get_db
+from app.database import get_db
 from app.main import app
 
 
 @pytest.fixture()
-def client(monkeypatch) -> Generator[TestClient, None, None]:
+def client(monkeypatch, tmp_path) -> Generator[TestClient, None, None]:
     monkeypatch.setenv("SEED_DEMO", "false")
+    # Run the real startup migrations against the same disposable DB used by requests.
+    url = f"sqlite:///{(tmp_path / 'api.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
     app.state.rate_limiter.clear_memory()
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    engine = create_engine(url, connect_args={"check_same_thread": False})
     TestSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-    Base.metadata.create_all(bind=engine)
 
     def override_get_db():
         db = TestSession()
@@ -26,11 +27,12 @@ def client(monkeypatch) -> Generator[TestClient, None, None]:
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as test_client:
-        yield test_client
-    app.dependency_overrides.clear()
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
 
 
 @pytest.fixture()

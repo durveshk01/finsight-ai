@@ -15,6 +15,9 @@ DATABASE_SCHEMA = os.getenv("DATABASE_SCHEMA", "").strip()
 
 
 def database_url_for_schema(database_url: str) -> str:
+    # Hosted connection strings often omit the driver. requirements.txt ships psycopg 3.
+    if database_url.startswith(("postgres://", "postgresql://")):
+        database_url = "postgresql+psycopg://" + database_url.split("://", 1)[1]
     if not DATABASE_SCHEMA or database_url.startswith("sqlite"):
         return database_url
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", DATABASE_SCHEMA):

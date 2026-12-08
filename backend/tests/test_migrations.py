@@ -7,6 +7,15 @@ from sqlalchemy import create_engine, inspect, text
 from app.database import database_url_for_schema, migrate_database
 
 
+def test_hosted_urls_use_the_installed_postgresql_driver(monkeypatch):
+    monkeypatch.setattr("app.database.DATABASE_SCHEMA", "")
+    for scheme in ("postgres", "postgresql", "postgresql+psycopg"):
+        assert database_url_for_schema(f"{scheme}://db.example/app?sslmode=require") == (
+            "postgresql+psycopg://db.example/app?sslmode=require"
+        )
+    assert database_url_for_schema("sqlite://") == "sqlite://"
+
+
 def test_database_schema_uses_a_validated_postgres_search_path(monkeypatch):
     monkeypatch.setattr("app.database.DATABASE_SCHEMA", "finsight")
     result = database_url_for_schema("postgresql+psycopg://user:secret@db.example.com/app")

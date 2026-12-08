@@ -5,6 +5,18 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
+def clean_workspace_name(value: str) -> str:
+    if len(value.strip()) < 2:
+        raise ValueError("name must contain at least two non-space characters")
+    return value.strip()
+
+
+def clean_currency_code(value: str) -> str:
+    if not value.isascii() or not value.isalpha():
+        raise ValueError("currency must be a three-letter currency code")
+    return value.upper()
+
+
 class AuthIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
@@ -14,6 +26,9 @@ class RegisterIn(AuthIn):
     name: str = Field(min_length=2, max_length=120)
     business_name: str = Field(min_length=2, max_length=180)
     currency: str = Field(default="INR", min_length=3, max_length=3)
+
+    _clean_names = field_validator("name", "business_name")(clean_workspace_name)
+    _clean_currency = field_validator("currency")(clean_currency_code)
 
 
 class UserOut(BaseModel):
@@ -29,19 +44,8 @@ class BusinessIn(BaseModel):
     opening_cash: Decimal = Field(default=Decimal("0"), max_digits=16, decimal_places=2)
     minimum_reserve: Decimal = Field(default=Decimal("100000"), ge=0, max_digits=16, decimal_places=2)
 
-    @field_validator("name")
-    @classmethod
-    def clean_name(cls, value: str) -> str:
-        if len(value.strip()) < 2:
-            raise ValueError("workspace name must contain at least two non-space characters")
-        return value.strip()
-
-    @field_validator("currency")
-    @classmethod
-    def clean_currency(cls, value: str) -> str:
-        if not value.isascii() or not value.isalpha():
-            raise ValueError("currency must be a three-letter currency code")
-        return value.upper()
+    _clean_name = field_validator("name")(clean_workspace_name)
+    _clean_currency = field_validator("currency")(clean_currency_code)
 
 
 class BusinessOut(BusinessIn):

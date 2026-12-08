@@ -7,6 +7,27 @@ from fastapi.testclient import TestClient
 from .conftest import auth
 
 
+def test_health_reports_database_outage_without_details(client: TestClient):
+    from sqlalchemy.exc import OperationalError
+    from app.database import get_db
+    from app.main import app
+
+    assert client.get("/health").json() == {"status": "ok", "service": "finsight-api"}
+
+    class Unavailable:
+        def execute(self, statement):
+            raise OperationalError(str(statement), {}, RuntimeError("private driver details"))
+
+    original = app.dependency_overrides[get_db]
+    app.dependency_overrides[get_db] = Unavailable
+    try:
+        response = client.get("/health")
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Database unavailable"}
+    finally:
+        app.dependency_overrides[get_db] = original
+
+
 def test_registration_login_and_workspace_access(client: TestClient, account):
     assert client.get("/api/auth/me", headers=auth(account)).status_code == 200
     login = client.post("/api/auth/login", json={"email": "taylor@example.com", "password": "strong-password-123"})
@@ -17,6 +38,16 @@ def test_registration_login_and_workspace_access(client: TestClient, account):
     forbidden = client.get("/api/businesses/2", headers={"Authorization": f"Bearer {account['token']}"})
     assert forbidden.status_code == 404
     assert other["business"]["currency"] == "USD"
+
+
+def test_registration_validates_before_creating_workspace(client: TestClient):
+    payload = {"name": "Taylor", "business_name": "Workshop", "email": "validation@example.com",
+               "password": "strong-password-123", "currency": "usd"}
+    for invalid in ({"name": "   "}, {"business_name": " a "}, {"currency": "12!"}):
+        assert client.post("/api/auth/register", json={**payload, **invalid}).status_code == 422
+    response = client.post("/api/auth/register", json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["business"]["currency"] == "USD"
 
 
 def test_auth_endpoints_are_rate_limited(client: TestClient):
@@ -41,6 +72,25 @@ def test_transaction_crud_and_business_scope(client: TestClient, account):
     assert client.get("/api/transactions?search=Updated", headers=headers).json()["total"] == 1
     assert client.delete(f"/api/transactions/{row_id}", headers=headers).json()["deleted"] is True
     assert client.get("/api/transactions", headers=headers).json()["total"] == 0
+
+
+def test_overview_category_shares_use_completed_entries_in_period(client: TestClient, account):
+    headers = auth(account)
+    today = date.today()
+    for category, amount, status, day in [
+        ("Sales Revenue", "30", "completed", today), ("Sales Revenue", "45", "completed", today),
+        ("Service Revenue", "25", "completed", today), ("Service Revenue", "100", "pending", today),
+        ("Service Revenue", "100", "completed", today - timedelta(days=1)),
+    ]:
+        response = client.post("/api/transactions", headers=headers, json={"kind": "income", "category": category,
+            "amount": amount, "status": status, "date": day.isoformat()})
+        assert response.status_code == 200, response.text
+    overview = client.get("/api/analytics/overview?preset=today", headers=headers).json()
+    assert overview["revenue_categories"] == [
+        {"category": "Sales Revenue", "amount": 75, "share_pct": 75},
+        {"category": "Service Revenue", "amount": 25, "share_pct": 25},
+    ]
+    assert overview["expense_categories"] == []
 
 
 def test_decimal_kpis_open_obligations_and_reserve_settings(client: TestClient, account):

@@ -5,7 +5,7 @@
   --background: #f6f8f7;
   --surface: #ffffff;
   --foreground: #16211d;
-  --muted: #718079;
+  --muted: #5c6d64;
   --line: #e7ece9;
   --green: #127255;
   --green-soft: #e9f5ef;
@@ -24,6 +24,15 @@ body {
 }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+:where(button, a, input, select, textarea, summary):focus-visible {
+  outline: 3px solid var(--focus-ring, #276baf);
+  outline-offset: 3px;
+}
+.dark { --focus-ring: #87bfff; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
+}
 ::selection { background: #cbe8d8; }
 .dark {
   --background: #111915;

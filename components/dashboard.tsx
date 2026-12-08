@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -21,7 +21,9 @@ import { LandingPage } from "@/components/landing-page";
 import { DashboardCharts } from "@/components/dashboard-charts";
 import { InvoicesManager } from "@/components/invoices-manager";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API = process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "") || (process.env.NODE_ENV !== "production" ? "http://localhost:8000" : "");
+const demoEnabled = process.env.NEXT_PUBLIC_DEMO_ENABLED === "true" ||
+  (process.env.NEXT_PUBLIC_DEMO_ENABLED === undefined && process.env.NODE_ENV !== "production");
 const categories = [
   "Sales Revenue", "Service Revenue", "Interest Income", "Investment Income", "Other Income",
   "Salaries", "Rent", "Utilities", "Marketing", "Inventory", "Transportation",
@@ -55,6 +57,7 @@ type Overview = {
   kpis: Record<string, number | null>;
   monthly: { month: string; revenue: number; expenses: number; net_cash_flow: number }[];
   expense_categories: { category: string; amount: number; share_pct: number }[];
+  revenue_categories?: { category: string; amount: number; share_pct: number }[];
   recent_transactions: Transaction[];
   upcoming_obligations: Transaction[];
   insights: Insight[];
@@ -107,20 +110,61 @@ function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong. Try again.";
 }
 
-async function readResponse(response: Response) {
-  if (!response.ok) {
-    let detail = "Request failed";
-    try { const body = await response.json(); detail = body.detail ?? detail; } catch { /* response may not be JSON */ }
-    throw new Error(detail);
-  }
-  return response.json();
+class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
 }
 
+async function readResponse(response: Response) {
+  if (!response.ok) {
+    let message = `Request failed (${response.status}). Please try again.`;
+    try {
+      const { detail } = await response.json();
+      if (typeof detail === "string") message = detail;
+      else if (Array.isArray(detail)) message = detail.map(issue => issue.msg).filter(Boolean).join("; ") || message;
+    } catch { /* Keep the HTTP status for non-JSON errors. */ }
+    throw new ApiError(response.status, message);
+  }
+  return response.status === 204 ? null : response.json();
+}
+
+type Session = { token: string; businessId: number | null };
+const signedOut: Session = { token: "", businessId: null };
+
 export default function Dashboard() {
-  const [token, setToken] = useState("");
+  const [session, setSession] = useState<Session>(signedOut);
+  const current = useRef(session);
+  useEffect(() => {
+    const restore = () => {
+      const token = localStorage.getItem("finsight-token") || "";
+      const businessId = token ? Number(localStorage.getItem("finsight-business")) || null : null;
+      if (current.current.token === token && current.current.businessId === businessId) return;
+      current.current = { token, businessId };
+      setSession(current.current);
+    };
+    const timer = window.setTimeout(restore, 0);
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === "finsight-token" || event.key === "finsight-business") restore();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => { window.clearTimeout(timer); window.removeEventListener("storage", onStorage); };
+  }, []);
+  const changeSession = useCallback((next: Session) => {
+    // Ignore callbacks from a workspace that has since been unmounted.
+    if (current.current !== session) return;
+    current.current = next;
+    if (next.token) localStorage.setItem("finsight-token", next.token);
+    else localStorage.removeItem("finsight-token");
+    if (next.businessId) localStorage.setItem("finsight-business", String(next.businessId));
+    else localStorage.removeItem("finsight-business");
+    setSession(next);
+  }, [session]);
+  // Remount all tenant-scoped state, including drafts and in-flight render updates.
+  return <Workspace key={`${session.token}:${session.businessId}`} {...session} changeSession={changeSession} />;
+}
+
+function Workspace({ token, businessId, changeSession }: Session & { changeSession: (next: Session) => void }) {
   const [user, setUser] = useState<User | null>(null);
   const [businesses, setBusinesses] = useState<Business[]>([]);
-  const [businessId, setBusinessId] = useState<number | null>(null);
   const [active, setActive] = useState("overview");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -158,31 +202,26 @@ export default function Dashboard() {
   const [scenarioResult, setScenarioResult] = useState<Scenario | null>(null);
   const [settingsForm, setSettingsForm] = useState({ name: "", currency: "INR", minimum_reserve: "", opening_cash: "" });
   const [showLanding, setShowLanding] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<{ lastSeq: number; pendingCount: number } | null>(null);
+  const [syncStatus, setSyncStatus] = useState<number | null>(null);
 
   const business = businesses.find((item) => item.id === businessId) ?? businesses[0];
   const code = business?.currency ?? "INR";
   const unread = notifications.filter((item) => !item.is_read).length;
 
-  const api = useCallback(async (path: string, init: RequestInit = {}) => {
+  const request = useCallback(async (path: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
     if (token) headers.set("Authorization", `Bearer ${token}`);
     if (businessId) headers.set("X-Business-Id", String(businessId));
     if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
-    return readResponse(await fetch(`${API}${path}`, { ...init, headers }));
+    return fetch(`${API}${path}`, { ...init, headers });
   }, [token, businessId]);
+  const api = useCallback(async (path: string, init?: RequestInit) => readResponse(await request(path, init)), [request]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const savedToken = localStorage.getItem("finsight-token");
-      const savedBusiness = Number(localStorage.getItem("finsight-business") || 0);
       const savedTheme = localStorage.getItem("finsight-theme") ?? "light";
       setTheme(savedTheme);
       document.documentElement.classList.toggle("dark", savedTheme === "dark");
-      if (savedToken) {
-        setToken(savedToken);
-        if (savedBusiness) setBusinessId(savedBusiness);
-      }
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
@@ -195,11 +234,16 @@ export default function Dashboard() {
       const records = workspaces as Business[];
       setUser(me as User); setBusinesses(records);
       const selected = records.find((item) => item.id === businessId) ?? records[0];
-      if (selected && selected.id !== businessId) setBusinessId(selected.id);
+      if (selected && selected.id !== businessId) changeSession({ token, businessId: selected.id });
       if (!selected) { setError("Your account does not have a business workspace yet."); return; }
-    } catch (e) { setError(messageFrom(e)); setToken(""); localStorage.removeItem("finsight-token"); }
+    } catch (e) {
+      setError(messageFrom(e));
+      if (e instanceof ApiError && e.status === 401) {
+        changeSession(signedOut);
+      }
+    }
     finally { setLoading(false); }
-  }, [api, businessId, token]);
+  }, [api, businessId, token, changeSession]);
 
   useEffect(() => { const timer = window.setTimeout(() => { void loadWorkspace(); }, 0); return () => window.clearTimeout(timer); }, [loadWorkspace]);
 
@@ -208,18 +252,16 @@ export default function Dashboard() {
     try {
       const accts = await api("/api/accounts") as Account[];
       setAccounts(accts);
-    } catch {
-      // ignore
-    }
+    } catch (e) { setError(messageFrom(e)); }
   }, [api, businessId, token]);
 
   const loadSyncStatus = useCallback(async () => {
     if (!token || !businessId) return;
     try {
-      const st = await api("/api/sync/status") as { last_seq: number };
-      setSyncStatus({ lastSeq: st.last_seq || 0, pendingCount: 0 });
+      const st = await api("/api/sync/status") as { latest_seq: number };
+      setSyncStatus(Number.isInteger(st.latest_seq) ? st.latest_seq : null);
     } catch {
-      // ignore
+      setSyncStatus(null);
     }
   }, [api, businessId, token]);
 
@@ -243,7 +285,7 @@ export default function Dashboard() {
 
   useEffect(() => { const timer = window.setTimeout(() => { void loadOverview(); }, 0); return () => window.clearTimeout(timer); }, [loadOverview]);
 
-  const loadTransactions = useCallback(async () => {
+  const loadTransactions = useCallback(async (signal?: AbortSignal) => {
     if (!token || !businessId) return;
     const params = new URLSearchParams({ page: String(transactionPage), limit: "100", sort, direction });
     if (search.trim()) params.set("search", search.trim());
@@ -251,11 +293,23 @@ export default function Dashboard() {
     if (categoryFilter) params.set("category", categoryFilter);
     if (dateStart) params.set("start", dateStart);
     if (dateEnd) params.set("end", dateEnd);
-    try { const result = await api(`/api/transactions?${params}`) as { items: Transaction[]; total: number; pages: number }; setTransactions(result.items); setTransactionTotal(result.total); setTransactionPages(result.pages); }
-    catch (e) { setError(messageFrom(e)); }
+    try {
+      const result = await api(`/api/transactions?${params}`, { signal }) as { items: Transaction[]; total: number; pages: number };
+      if (!signal?.aborted) { setTransactions(result.items); setTransactionTotal(result.total); setTransactionPages(result.pages); }
+    } catch (e) { if (!signal?.aborted) setError(messageFrom(e)); }
   }, [api, businessId, categoryFilter, dateEnd, dateStart, direction, kindFilter, search, sort, token, transactionPage]);
 
-  useEffect(() => { if (active !== "transactions" && active !== "overview") return; const timer = window.setTimeout(() => { void loadTransactions(); }, 0); return () => window.clearTimeout(timer); }, [active, loadTransactions]);
+  useEffect(() => {
+    if (active !== "transactions") return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => { void loadTransactions(controller.signal); }, search.trim() ? 180 : 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [active, loadTransactions, search]);
+
+  const loadCashflow = useCallback(async () => {
+    try { setCashflow(await api(`/api/analytics/cash-flow?horizon=${horizon}`) as Cashflow); }
+    catch (e) { setCashflow(null); setError(messageFrom(e)); }
+  }, [api, horizon]);
 
   const loadNotifications = useCallback(async () => {
     if (!token || !businessId) return;
@@ -277,7 +331,7 @@ export default function Dashboard() {
           const forecastResult = await api(`/api/forecasts/expenses/categories?horizon=${horizon}`) as { categories: { category: string; forecast_total: number; model: string }[] };
           setExpenseForecasts(forecastResult.categories);
         }
-        if (active === "cashflow") setCashflow(await api(`/api/analytics/cash-flow?horizon=${horizon}`) as Cashflow);
+        if (active === "cashflow") await loadCashflow();
         if (active === "risk") setRiskSnapshot(await api("/api/risk") as RiskSnapshot);
         if (active === "simulator") {
           const result = await api("/api/scenarios/compare") as { scenarios: Scenario[] }; setScenarios(result.scenarios);
@@ -288,16 +342,13 @@ export default function Dashboard() {
       } catch (e) { setError(messageFrom(e)); }
     };
     void load();
-  }, [active, api, businessId, horizon, loadNotifications, token, loadAccounts]);
+  }, [active, api, businessId, horizon, loadNotifications, token, loadAccounts, loadCashflow]);
 
   const handleLogin = async (email: string, password: string) => {
     setLoading(true); setError("");
     try {
       const result = await readResponse(await fetch(`${API}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) })) as { access_token: string; user: User; businesses: Business[] };
-      setToken(result.access_token); setUser(result.user); setBusinesses(result.businesses);
-      localStorage.setItem("finsight-token", result.access_token);
-      const first = result.businesses[0];
-      if (first) { setBusinessId(first.id); localStorage.setItem("finsight-business", String(first.id)); }
+      changeSession({ token: result.access_token, businessId: result.businesses[0]?.id ?? null });
     } catch (e) { setError(messageFrom(e)); }
     finally { setLoading(false); }
   };
@@ -306,14 +357,13 @@ export default function Dashboard() {
     setLoading(true); setError("");
     try {
       const response = await readResponse(await fetch(`${API}/api/auth/register`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, email, password, business_name: businessName, currency: currencyCode }) })) as { access_token: string; user: User; business: Business };
-      setToken(response.access_token); setUser(response.user); setBusinesses([response.business]); setBusinessId(response.business.id);
-      localStorage.setItem("finsight-token", response.access_token); localStorage.setItem("finsight-business", String(response.business.id));
+      changeSession({ token: response.access_token, businessId: response.business.id });
     } catch (e) { setError(messageFrom(e)); }
     finally { setLoading(false); }
   };
 
-  const logout = () => { setToken(""); setUser(null); setOverview(null); localStorage.removeItem("finsight-token"); };
-  const selectBusiness = (id: number) => { setBusinessId(id); localStorage.setItem("finsight-business", String(id)); setActive("overview"); };
+  const logout = () => changeSession(signedOut);
+  const selectBusiness = (id: number) => changeSession({ token, businessId: id });
   const toggleTheme = () => { const value = theme === "light" ? "dark" : "light"; setTheme(value); localStorage.setItem("finsight-theme", value); document.documentElement.classList.toggle("dark", value === "dark"); };
   const refreshAll = async () => { await loadOverview(); await loadTransactions(); };
   const startAdd = () => { setEditing(null); setModalOpen(true); };
@@ -330,10 +380,10 @@ export default function Dashboard() {
     return (
       <LandingPage
         onLaunchApp={() => setShowLanding(false)}
-        onExploreDemo={() => {
+        onExploreDemo={demoEnabled && !token ? () => {
           setShowLanding(false);
           void handleLogin("demo@finsight.ai", "Demo1234!");
-        }}
+        } : undefined}
         onOpenLogin={() => setShowLanding(false)}
       />
     );
@@ -363,7 +413,7 @@ export default function Dashboard() {
         <label className="mb-2 block px-2 text-[10px] font-semibold tracking-[.14em] text-[var(--muted)]">WORKSPACE</label>
         <div className="relative">
           <BriefcaseBusiness size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
-          <select value={business?.id ?? ""} onChange={(e) => selectBusiness(Number(e.target.value))} className="w-full appearance-none rounded-lg border border-[var(--line)] bg-[var(--background)] py-2.5 pl-9 pr-8 text-xs font-semibold outline-none focus:border-[#66a787]">
+          <select aria-label="Active workspace" value={business?.id ?? ""} onChange={(e) => selectBusiness(Number(e.target.value))} className="w-full appearance-none rounded-lg border border-[var(--line)] bg-[var(--background)] py-2.5 pl-9 pr-8 text-xs font-semibold outline-none focus:border-[#66a787]">
             {businesses.map((item) => <option key={item.id} value={item.id}>{item.name}{item.is_demo ? " · Demo" : ""}</option>)}
           </select><ChevronDown size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--muted)]" />
         </div>
@@ -393,14 +443,10 @@ export default function Dashboard() {
       <header className="sticky top-0 z-20 flex h-[76px] items-center justify-between border-b border-[var(--line)] bg-[var(--surface)]/95 px-4 backdrop-blur sm:px-7 lg:px-9">
         <div className="flex items-center gap-3"><button onClick={() => setMobileMenu(true)} className="rounded-md p-1.5 text-[var(--muted)] lg:hidden" aria-label="Open navigation"><Menu size={19} /></button><div><div className="text-[15px] font-semibold tracking-[-.02em]">{activeTitle}</div><div className="mt-0.5 text-[11px] text-[var(--muted)]">{business?.name ?? "Your workspace"} <span className="px-1">·</span>{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</div></div></div>
         <div className="flex items-center gap-2 sm:gap-3">
-          {/* Cloud Sync Status Indicator */}
-          <div
-            title={`Monotonic seq token #${syncStatus?.lastSeq || 0} - Connected to Render PostgreSQL`}
-            className="hidden items-center gap-1.5 rounded-full border border-[#d5e7dc] bg-[#f2f8f4] px-2.5 py-1 text-[11px] font-semibold text-[#167654] dark:border-[#274836] dark:bg-[#193325] dark:text-[#88d2a8] sm:flex"
-          >
-            <span className="h-2 w-2 rounded-full bg-[#10b981] animate-pulse" />
-            <span>Render Cloud Synced</span>
-          </div>
+          <span title={syncStatus === null ? "No confirmed sync status" : `Last reported workspace revision: ${syncStatus}`}
+            className="hidden rounded-full border border-[var(--line)] px-2.5 py-1 text-[11px] font-medium text-[var(--muted)] xl:inline">
+            {syncStatus === null ? "Sync status unavailable" : `Workspace revision ${syncStatus}`}
+          </span>
 
           {active === "overview" && (
             <div className="hidden items-center gap-1.5 sm:flex">
@@ -433,7 +479,7 @@ export default function Dashboard() {
             </div>
           )}
           <button onClick={toggleTheme} title="Toggle theme" className="rounded-lg border border-[var(--line)] p-2 text-[var(--muted)] hover:bg-[var(--background)]">{theme === "light" ? <Moon size={16} /> : <Sun size={16} />}</button>
-          <button onClick={() => { setActive("notifications"); void loadNotifications(); }} aria-label="Notifications" className="relative rounded-lg border border-[var(--line)] p-2 text-[var(--muted)] hover:bg-[var(--background)]"><Bell size={16} />{unread > 0 && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface)] bg-[#e95145]" />}</button>
+          <button onClick={() => setActive("notifications")} aria-label="Notifications" className="relative rounded-lg border border-[var(--line)] p-2 text-[var(--muted)] hover:bg-[var(--background)]"><Bell size={16} />{unread > 0 && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface)] bg-[#e95145]" />}</button>
           <Button onClick={startAdd} className="hidden sm:inline-flex"><Plus size={15} />Add transaction</Button>
         </div>
       </header>
@@ -441,7 +487,7 @@ export default function Dashboard() {
       <main className="mx-auto max-w-[1510px] px-4 py-6 sm:px-7 sm:py-8 lg:px-9">
         {error && <div role="alert" className="mb-5 flex items-start gap-2 rounded-lg border border-[#f3ccc7] bg-[#fff3f1] px-4 py-3 text-[13px] text-[#a44237]"><ShieldAlert size={16} className="mt-0.5 shrink-0" />{error}<button className="ml-auto" onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
         {loading && !overview && <div className="mb-5 flex items-center gap-2 text-xs text-[var(--muted)]"><span className="h-2 w-2 animate-pulse rounded-full bg-[#147354]" />Loading your financial workspace…</div>}
-        {active === "overview" && <OverviewPage overview={overview} loading={loading} transactions={transactions.slice(0, 5)} code={code} onNavigate={setActive} onAdd={startAdd} cashflow={cashflow} />}
+        {active === "overview" && <OverviewPage overview={overview} loading={loading} transactions={overview?.recent_transactions.slice(0, 5) ?? []} code={code} onNavigate={setActive} onAdd={startAdd} cashflow={cashflow} onRequestCashflow={loadCashflow} />}
         {active === "transactions" && <TransactionsPage rows={transactions} total={transactionTotal} page={transactionPage} pages={transactionPages} setPage={setTransactionPage} search={search} setSearch={(v) => { setSearch(v); setTransactionPage(1); }} kindFilter={kindFilter} setKindFilter={(v) => { setKindFilter(v); setTransactionPage(1); }} categoryFilter={categoryFilter} setCategoryFilter={(v) => { setCategoryFilter(v); setTransactionPage(1); }} dateStart={dateStart} setDateStart={(v) => { setDateStart(v); setTransactionPage(1); }} dateEnd={dateEnd} setDateEnd={(v) => { setDateEnd(v); setTransactionPage(1); }} sort={sort} setSort={(v) => { setSort(v); setTransactionPage(1); }} direction={direction} setDirection={(v) => { setDirection(v); setTransactionPage(1); }} onAdd={startAdd} onEdit={startEdit} onDelete={deleteTransaction} onUpload={async (file) => { const form = new FormData(); form.append("file", file); try { setImportPreview(await api("/api/transactions/import/preview", { method: "POST", body: form }) as ImportPreview); } catch (e) { setError(messageFrom(e)); } }} onRemap={async (file, mapping) => { const form = new FormData(); form.append("file", file); form.append("mapping", JSON.stringify(mapping)); try { setImportPreview(await api("/api/transactions/import/preview", { method: "POST", body: form }) as ImportPreview); } catch (e) { setError(messageFrom(e)); } }} importPreview={importPreview} setImportPreview={setImportPreview} confirmImport={async () => { if (!importPreview) return null; try { const result = await api("/api/transactions/import/confirm", { method: "POST", body: JSON.stringify({ rows: importPreview.rows }) }) as ImportResult; setImportPreview(null); await Promise.all([loadTransactions(), loadOverview()]); return result; } catch (e) { setError(messageFrom(e)); return null; } }} code={code} api={api} onRefresh={refreshAll} />}
         {active === "revenue" && <RevenuePage series={revenueSeries} forecast={forecast} horizon={horizon} setHorizon={setHorizon} code={code} />}
         {active === "expenses" && <ExpensesPage overview={overview} forecasts={expenseForecasts} horizon={horizon} setHorizon={setHorizon} code={code} />}
@@ -452,7 +498,7 @@ export default function Dashboard() {
         {active === "insights" && <InsightsPage insights={insights} onGenerate={async () => { try { const result = await api("/api/insights/generate", { method: "POST" }) as { insights: Insight[] }; setInsights(result.insights); await loadNotifications(); } catch (e) { setError(messageFrom(e)); } }} />}
         {active === "accounts" && <AccountsInvoicesPage code={code} api={api} accounts={accounts} onRefresh={() => { void loadOverview(); void loadAccounts(); }} />}
         {active === "recurring" && <RecurringPage items={recurringItems} setItems={setRecurringItems} code={code} api={api} />}
-        {active === "reports" && <ReportsPage code={code} api={api} />}
+        {active === "reports" && <ReportsPage code={code} api={api} request={request} />}
         {active === "notifications" && <NotificationsPage items={notifications} onRefresh={loadNotifications} onRead={async (id) => { try { await api(`/api/notifications/${id}/read`, { method: "PATCH" }); await loadNotifications(); } catch (e) { setError(messageFrom(e)); } }} />}
         {active === "settings" && <SettingsPage form={settingsForm} setForm={setSettingsForm} code={code} api={api} onSaved={async () => { await loadWorkspace(); await loadOverview(); }} />}
       </main>
@@ -465,8 +511,8 @@ export default function Dashboard() {
 }
 
 function LoginScreen({ onLogin, onRegister, onShowLanding, loading, error }: { onLogin: (email: string, password: string) => void; onRegister: (name: string, email: string, password: string, businessName: string, currency: string) => void; onShowLanding: () => void; loading: boolean; error: string }) {
-  const [email, setEmail] = useState("demo@finsight.ai");
-  const [password, setPassword] = useState("Demo1234!");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [businessName, setBusinessName] = useState("");
@@ -506,36 +552,36 @@ function LoginScreen({ onLogin, onRegister, onShowLanding, loading, error }: { o
         <form onSubmit={(event) => { event.preventDefault(); if (creating) onRegister(name, email, password, businessName, currencyCode); else onLogin(email, password); }} className="grid gap-4">
           {creating && <><Field label="Your name"><input value={name} onChange={(e) => setName(e.target.value)} className={inputClass} required minLength={2} autoComplete="name" /></Field><Field label="Business name"><input value={businessName} onChange={(e) => setBusinessName(e.target.value)} className={inputClass} required minLength={2} /></Field></>}
           <Field label="Email address"><input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} required /></Field>
-          <Field label="Password"><input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} required minLength={8} /></Field>
+          <Field label="Password"><input type="password" autoComplete={creating ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} className={inputClass} required minLength={8} /></Field>
           {creating && <Field label="Business currency"><select className={inputClass} value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>{["INR", "USD", "EUR", "GBP", "CAD", "AUD", "SGD", "AED"].map((v) => <option key={v}>{v}</option>)}</select></Field>}
           <Button type="submit" disabled={loading} className="mt-2 h-11 w-full">{loading ? "Please wait…" : creating ? "Create account and workspace" : "Sign in"}</Button>
         </form>
-        {!creating && <><div className="my-6 flex items-center gap-3 text-[10px] text-[#a2ada6]"><span className="h-px flex-1 bg-[#e7ece9]" />OR<span className="h-px flex-1 bg-[#e7ece9]" /></div><button onClick={() => { setEmail("demo@finsight.ai"); setPassword("Demo1234!"); onLogin("demo@finsight.ai", "Demo1234!"); }} disabled={loading} className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#dce7df] bg-white px-4 py-3 text-[13px] font-semibold text-[#426c53] transition hover:bg-[#f6faf7] disabled:opacity-50"><Sparkles size={15} />Explore the demo workspace</button></>}
-        <p className="mt-6 text-center text-[11px] leading-5 text-[#849188]">{creating ? "Already have a workspace?" : "New to FinSight?"} <button className="font-semibold text-[#28714f] hover:underline" onClick={() => { setCreating(!creating); setEmail(creating ? "demo@finsight.ai" : ""); setPassword(""); }}>{creating ? "Sign in" : "Create an account"}</button></p>
+        {!creating && demoEnabled && <><div className="my-6 flex items-center gap-3 text-[10px] text-[#a2ada6]"><span className="h-px flex-1 bg-[#e7ece9]" />OR<span className="h-px flex-1 bg-[#e7ece9]" /></div><button onClick={() => { setEmail("demo@finsight.ai"); setPassword("Demo1234!"); onLogin("demo@finsight.ai", "Demo1234!"); }} disabled={loading} className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#dce7df] bg-white px-4 py-3 text-[13px] font-semibold text-[#426c53] transition hover:bg-[#f6faf7] disabled:opacity-50"><Sparkles size={15} />Explore the demo workspace</button></>}
+        <p className="mt-6 text-center text-[11px] leading-5 text-[#849188]">{creating ? "Already have a workspace?" : "New to FinSight?"} <button className="font-semibold text-[#28714f] hover:underline" onClick={() => { setCreating(!creating); setPassword(""); }}>{creating ? "Sign in" : "Create an account"}</button></p>
       </div>
     </div>
   </div>;
 }
 
-function OverviewPage({ overview, loading, transactions, code, onNavigate, onAdd, cashflow }: { overview: Overview | null; loading: boolean; transactions: Transaction[]; code: string; onNavigate: (id: string) => void; onAdd: () => void; cashflow: Cashflow | null }) {
+function OverviewPage({ overview, loading, transactions, code, onNavigate, onAdd, cashflow, onRequestCashflow }: { overview: Overview | null; loading: boolean; transactions: Transaction[]; code: string; onNavigate: (id: string) => void; onAdd: () => void; cashflow: Cashflow | null; onRequestCashflow: () => void }) {
   if (!overview && loading) return <LoadingCards />;
   if (!overview) return <EmptyState title="Your dashboard is getting ready" subtitle="Add a transaction or refresh to load your business summary." />;
   const k = overview.kpis;
   const cards = [
-    { label: "Total revenue", value: k.revenue, note: `${Number(k.monthly_revenue_growth_pct ?? 0) >= 0 ? "+" : ""}${Number(k.monthly_revenue_growth_pct ?? 0).toFixed(1)}% vs prior period`, positive: Number(k.monthly_revenue_growth_pct ?? 0) >= 0, icon: ArrowUpRight },
-    { label: "Total expenses", value: k.expenses, note: `${Number(k.monthly_expense_growth_pct ?? 0) >= 0 ? "+" : ""}${Number(k.monthly_expense_growth_pct ?? 0).toFixed(1)}% vs prior period`, positive: Number(k.monthly_expense_growth_pct ?? 0) <= 0, icon: ArrowDownRight },
+    { label: "Total revenue", value: k.revenue, note: k.previous_period_revenue ? `${Number(k.period_revenue_growth_pct).toFixed(1)}% vs prior period` : "No prior revenue to compare", positive: Number(k.period_revenue_growth_pct) >= 0, icon: ArrowUpRight },
+    { label: "Total expenses", value: k.expenses, note: k.previous_period_expenses ? `${Number(k.period_expense_growth_pct).toFixed(1)}% vs prior period` : "No prior spending to compare", positive: Number(k.period_expense_growth_pct) <= 0, icon: ArrowDownRight },
     { label: "Net cash flow", value: k.net_cash_flow, note: Number(k.net_cash_flow ?? 0) >= 0 ? "Positive cash margin" : "Outflows exceeded inflows", positive: Number(k.net_cash_flow ?? 0) >= 0, icon: Activity },
     { label: "Current cash", value: k.current_cash, note: `Reserve ${currency(Number(overview.business.minimum_reserve), code, true)}`, positive: true, icon: Wallet },
     { label: "Net cash margin", value: `${Number(k.cash_margin_pct ?? 0).toFixed(1)}%`, note: "Net cash flow ÷ revenue", positive: Number(k.cash_margin_pct ?? 0) >= 0, icon: Gauge, raw: true },
-    { label: "Cash runway", value: k.cash_runway_days == null ? "Healthy" : `${Math.round(Number(k.cash_runway_days))} days`, note: "At recent burn rate", positive: k.cash_runway_days == null || Number(k.cash_runway_days) > 60, icon: Clock3, raw: true },
+    { label: "Cash runway", value: k.cash_runway_days == null ? "No trailing burn" : `${Math.round(Number(k.cash_runway_days))} days`, note: "At recent burn rate", positive: k.cash_runway_days == null || Number(k.cash_runway_days) > 60, icon: Clock3, raw: true },
   ];
 
   return <div className="grid gap-5">
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div>
         <div className="text-xs text-[var(--muted)]">{overview.period.start ? `${fmtDate(overview.period.start)} — ${fmtDate(overview.period.end)}` : "Current reporting period"}</div>
-        <h1 className="mt-1 text-[22px] font-semibold tracking-[-.04em]">Good morning, {overview.business.name}</h1>
-        <p className="mt-1 text-xs text-[var(--muted)]">Executive financial command center and device-powered forecasting engine.</p>
+        <h1 className="mt-1 break-words text-[22px] font-semibold tracking-[-.04em]">{overview.business.name}</h1>
+        <p className="mt-1 text-xs text-[var(--muted)]">Cash position, operating activity, and upcoming obligations.</p>
       </div>
       <div className="flex gap-2">
         <Button variant="secondary" onClick={() => onNavigate("reports")}><Download size={14} />Export report</Button>
@@ -552,8 +598,9 @@ function OverviewPage({ overview, loading, transactions, code, onNavigate, onAdd
         code={code}
         monthlyData={overview.monthly}
         expenseCategories={overview.expense_categories}
-        revenueCategories={overview.monthly.map((m) => ({ category: m.month, amount: m.revenue, share_pct: 100 }))}
+        revenueCategories={overview.revenue_categories ?? []}
         cashflowData={cashflow?.days ?? []}
+        onRequestCashflow={onRequestCashflow}
         minimumReserve={Number(overview.business.minimum_reserve)}
         receivables={Number(k.accounts_receivable ?? k.outstanding_receivables ?? 0)}
         payables={Number(k.accounts_payable ?? k.outstanding_payables ?? 0)}
@@ -1171,7 +1218,7 @@ function AccountsInvoicesPage({ code, api, accounts: propAccounts, onRefresh }: 
   </div>;
 }
 
-function ReportsPage({ code, api }: { code: string; api: (path: string, init?: RequestInit) => Promise<unknown> }) {
+function ReportsPage({ code, api, request }: { code: string; api: (path: string, init?: RequestInit) => Promise<unknown>; request: (path: string, init?: RequestInit) => Promise<Response> }) {
   const [months, setMonths] = useState(12);
   const [reportType, setReportType] = useState("financial_summary");
   const [working, setWorking] = useState("");
@@ -1193,10 +1240,7 @@ function ReportsPage({ code, api }: { code: string; api: (path: string, init?: R
   const create = async (format: string) => {
     setWorking(format); setMessage("");
     try {
-      const headers = new Headers({ "Content-Type": "application/json" });
-      const token = localStorage.getItem("finsight-token"); if (token) headers.set("Authorization", `Bearer ${token}`);
-      const business = localStorage.getItem("finsight-business"); if (business) headers.set("X-Business-Id", business);
-      const response = await fetch(`${API}/api/reports/generate`, { method: "POST", headers, body: JSON.stringify({ format, months, report_type: reportType }) });
+      const response = await request("/api/reports/generate", { method: "POST", body: JSON.stringify({ format, months, report_type: reportType }) });
       if (!response.ok) { const body = await response.json(); throw new Error(body.detail ?? "Report generation failed"); }
       const blob = await response.blob(); const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = `finsight-${reportType}.${format}`; a.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); await refreshHistory();
     } catch (e) { setMessage(messageFrom(e)); } finally { setWorking(""); }
@@ -1212,7 +1256,7 @@ function NotificationsPage({ items, onRefresh, onRead }: { items: { id: number; 
 function SettingsPage({ form, setForm, code, api, onSaved }: { form: { name: string; currency: string; minimum_reserve: string; opening_cash: string }; setForm: (v: typeof form) => void; code: string; api: (path: string, init?: RequestInit) => Promise<unknown>; onSaved: () => void }) {
   const [message, setMessage] = useState(""); const [saving, setSaving] = useState(false);
   const submit = async (event: React.FormEvent) => { event.preventDefault(); setSaving(true); setMessage(""); try { await api("/api/businesses/current", { method: "PATCH", body: JSON.stringify({ ...form, minimum_reserve: Number(form.minimum_reserve), opening_cash: Number(form.opening_cash) }) }); setMessage("Workspace settings saved."); await onSaved(); } catch (e) { setMessage(messageFrom(e)); } finally { setSaving(false); } };
-  return <div className="grid gap-5"><PageIntro title="Settings" subtitle="Manage workspace reporting preferences and cash reserve alerts." /><form onSubmit={submit} className="card soft-shadow max-w-3xl p-5 sm:p-7"><CardTitle title="Business workspace" subtitle="These settings are applied to calculations and forecasts for the selected business." /><div className="grid gap-4 sm:grid-cols-2"><Field label="Business name"><input className={inputClass} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required minLength={2} /></Field><Field label="Reporting currency"><select className={inputClass} value={form.currency || code} onChange={(e) => setForm({ ...form, currency: e.target.value })}>{["INR", "USD", "EUR", "GBP", "CAD", "AUD", "SGD", "AED"].map((v) => <option key={v}>{v}</option>)}</select></Field><Field label="Minimum cash reserve"><input className={inputClass} type="number" min="0" step="1000" value={form.minimum_reserve} onChange={(e) => setForm({ ...form, minimum_reserve: e.target.value })} /><span className="text-[10px] font-normal">Projected balance alerts use this threshold.</span></Field><Field label="Opening cash balance"><input className={inputClass} type="number" step="0.01" value={form.opening_cash} onChange={(e) => setForm({ ...form, opening_cash: e.target.value })} /><span className="text-[10px] font-normal">Set this to the balance at the start of your imported transaction history.</span></Field></div><div className="mt-5 flex items-center gap-3"><Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save settings"}</Button>{message && <span className={`text-xs ${message.includes("saved") ? "text-[#39805a]" : "text-[#b94b42]"}`}>{message}</span>}</div></form>
+  return <div className="grid gap-5"><PageIntro title="Settings" subtitle="Manage workspace reporting preferences and cash reserve alerts." /><form onSubmit={submit} className="card soft-shadow max-w-3xl p-5 sm:p-7"><CardTitle title="Business workspace" subtitle="These settings are applied to calculations and forecasts for the selected business." /><div className="grid gap-4 sm:grid-cols-2"><Field label="Business name"><input className={inputClass} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required minLength={2} /></Field><Field label="Reporting currency"><select className={inputClass} value={form.currency || code} onChange={(e) => setForm({ ...form, currency: e.target.value })}>{["INR", "USD", "EUR", "GBP", "CAD", "AUD", "SGD", "AED"].map((v) => <option key={v}>{v}</option>)}</select></Field><Field label="Minimum cash reserve"><input className={inputClass} type="number" min="0" step="0.01" value={form.minimum_reserve} onChange={(e) => setForm({ ...form, minimum_reserve: e.target.value })} /><span className="text-[10px] font-normal">Projected balance alerts use this threshold.</span></Field><Field label="Opening cash balance"><input className={inputClass} type="number" step="0.01" value={form.opening_cash} onChange={(e) => setForm({ ...form, opening_cash: e.target.value })} /><span className="text-[10px] font-normal">Set this to the balance at the start of your imported transaction history.</span></Field></div><div className="mt-5 flex items-center gap-3"><Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save settings"}</Button>{message && <span className={`text-xs ${message.includes("saved") ? "text-[#39805a]" : "text-[#b94b42]"}`}>{message}</span>}</div></form>
     <TeamAccessPanel api={api} />
     <div className="card max-w-3xl p-5"><CardTitle title="Data and forecasting" subtitle="How FinSight AI handles the information in this workspace." /><ul className="grid gap-2 text-xs leading-5 text-[var(--muted)]"><li>• Transaction amounts are stored as fixed precision decimals in the database.</li><li>• Forecasts are built from completed records; pending and scheduled transactions are applied on their due dates.</li><li>• Estimates use chronological validation and include limitations when history is sparse.</li><li>• A demo workspace contains synthetic example transactions. Keep demo data separate from real books.</li></ul></div>
   </div>;

@@ -2,22 +2,22 @@
 
 ## Web/API development
 
-Copy `.env.example` to `.env` and run `docker compose up --build`. The stack includes web on port 3000, API on 8000, PostgreSQL 16, Redis 7, and an optional Celery worker. `SEED_DEMO=true` creates the documented demo account; set it to false for real business deployments.
+Copy `.env.example` to `.env` and run `docker compose up --build`. The stack includes web on port 3000, API on 8000, PostgreSQL 17, Redis 7, and an optional Celery worker. `SEED_DEMO=true` creates the documented demo account; set it to false for real business deployments.
 
 Standalone API: Python 3.12, `backend/requirements.txt`, `DATABASE_URL` (defaults to local SQLite), Alembic `upgrade head`, then `uvicorn app.main:app --port 8000`. Startup applies migrations. Standalone web: Node 24, `npm ci`, `npm run build`, `npm start`.
 
 ## Render/Vercel configuration
 
-`render.yaml` declares the Docker API, `APP_ENV=production`, dedicated `DATABASE_SCHEMA=finsight`, generated JWT secret, demo seeding, CORS origin, and `/health` route. Provision or connect the declared PostgreSQL database when applying the Blueprint.
+`render.yaml` declares the Docker API, `APP_ENV=production`, namespace `DATABASE_SCHEMA=finsight`, a generated JWT secret, demo seeding disabled, one CORS origin, and `/health`. It neither provisions nor selects a database: supply `DATABASE_URL` in Render. The prior template named `cloudvault-db`; that name alone does not establish authorization. For an existing service, check its current environment rather than assuming a Blueprint update cleared the old value. Confirm ownership, isolation, backup, permissions, and any charges before applying the Blueprint. Do not point startup migrations at an unapproved shared database. Disabling seeding does not deactivate previously seeded accounts; review those in the target database before going live.
 
-- `DATABASE_URL`: actual PostgreSQL connection string (or SQLite for standalone development).
+- `DATABASE_URL`: required explicitly in production. Standard `postgresql://` and `postgres://` provider URLs use the installed psycopg 3 driver; preserve the provider's TLS options. SQLite is intended for standalone development.
 - `DATABASE_SCHEMA`: optional application namespace; tenant membership still scopes financial data by business.
 - `JWT_SECRET`: non-default random secret with at least 32 bytes; production/Render startup rejects weak/default secrets.
 - `SEED_DEMO`: true only when the known demo account/data are intended.
 - `CORS_ORIGINS`: comma-separated permitted web origins.
 - `REDIS_URL`: optional shared rate-limit/background-service endpoint.
 
-Vercel builds the repository root with `npm run build`; set `NEXT_PUBLIC_API_URL` to the actual HTTPS API URL. `/health` reports service readiness; it is not a financial-workflow or full database-integrity test. Test authenticated ledger/invoice/sync routes separately.
+Vercel builds the repository root with `npm run build`; set `NEXT_PUBLIC_API_URL` to the actual HTTPS API URL. `NEXT_PUBLIC_DEMO_ENABLED=true` exposes public demo sign-in only for an intentionally seeded, isolated demo deployment; leave it unset in production. `/health` performs a read-only database round trip and returns 503 if it fails; this is not a migration-integrity or financial-workflow test. Test authenticated ledger/invoice/sync routes separately.
 
 The previously referenced `https://finsight-api-public.onrender.com/health` returned **404** during this work. The web demo returning 200 does not prove a compatible API is deployed. API 1.1.0/protocol 2 must be deployed and configured before claiming live mobile cloud sync works.
 

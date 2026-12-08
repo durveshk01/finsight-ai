@@ -2,5 +2,10 @@
 __pycache__
 *.pyc
 *.db
+*.sqlite*
+.env*
+**/.env*
+*.pem
+*.p12
 .pytest_cache
 tests

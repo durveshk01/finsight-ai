@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell,
-  ComposedChart, Legend, Line, Pie, PieChart,
+  ComposedChart, Legend, Line,
   ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis
 } from "recharts";
 
@@ -12,6 +12,7 @@ interface DashboardChartsProps {
   monthlyData: { month: string; revenue: number; expenses: number; net_cash_flow: number }[];
   expenseCategories: { category: string; amount: number; share_pct: number }[];
   revenueCategories: { category: string; amount: number; share_pct: number }[];
+  onRequestCashflow: () => void;
   cashflowData: { date: string; balance: number; inflows: number; outflows: number; lower_balance?: number; upper_balance?: number }[];
   minimumReserve: number;
   receivables: number;
@@ -29,11 +30,25 @@ const tooltipStyle: React.CSSProperties = {
   color: "var(--foreground)"
 };
 
-const CHART_COLORS = [
-  "#167654", "#2e9e6b", "#48bf86", "#58a6ff",
-  "#79c0ff", "#a371f7", "#bc8cff", "#d29922",
-  "#e3b341", "#f0883e", "#f85149"
-];
+function CategoryBreakdown({ title, rows, format }: {
+  title: string; rows: DashboardChartsProps["expenseCategories"]; format: (value: number) => string;
+}) {
+  return <section className="card soft-shadow min-w-0 p-5 sm:p-6">
+    <h3 className="text-sm font-semibold">{title}</h3>
+    <p className="mt-1 text-xs text-[var(--muted)]">Share of completed activity in the selected period.</p>
+    {rows.length === 0 ? <p className="mt-6 text-sm text-[var(--muted)]">No completed entries in this period.</p> :
+      <div className="mt-5 max-h-80 overflow-auto"><table aria-label={title} className="w-full text-left text-xs">
+        <thead className="text-[var(--muted)]"><tr><th scope="col">Category</th><th scope="col" className="text-right">Amount</th><th scope="col" className="text-right">Share</th></tr></thead>
+        <tbody>{rows.map(row => <tr key={row.category} className="border-b border-[var(--line)] last:border-0">
+          <th scope="row" className="max-w-40 break-words py-3 pr-2 font-medium">{row.category}</th>
+          <td className="text-right tabular-nums">{format(row.amount)}</td>
+          <td className="min-w-16 pl-3 text-right tabular-nums">{row.share_pct.toFixed(1)}%
+            <div aria-hidden="true" className="mt-1 h-1 bg-[var(--line)]"><div className="h-full rounded-r bg-[var(--green)]" style={{ width: `${row.share_pct}%` }} /></div>
+          </td>
+        </tr>)}</tbody>
+      </table></div>}
+  </section>;
+}
 
 export function DashboardCharts({
   code,
@@ -41,6 +56,7 @@ export function DashboardCharts({
   expenseCategories,
   revenueCategories,
   cashflowData,
+  onRequestCashflow,
   minimumReserve,
   receivables,
   payables,
@@ -93,56 +109,15 @@ export function DashboardCharts({
       {/* Chart Navigation Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] pb-3">
         <div className="flex flex-wrap gap-2 text-xs">
-          <button
-            onClick={() => setActiveTab("overview")}
-            className={`rounded-lg px-3 py-1.5 font-medium transition ${
-              activeTab === "overview"
-                ? "bg-[#147354] text-white"
-                : "border border-[var(--line)] text-[var(--muted)] hover:bg-[var(--background)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            1 & 2. Revenue vs Expenses & Cash Flow
-          </button>
-          <button
-            onClick={() => setActiveTab("cash_trend")}
-            className={`rounded-lg px-3 py-1.5 font-medium transition ${
-              activeTab === "cash_trend"
-                ? "bg-[#147354] text-white"
-                : "border border-[var(--line)] text-[var(--muted)] hover:bg-[var(--background)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            3 & 10. Daily Cash Balance & Forecast
-          </button>
-          <button
-            onClick={() => setActiveTab("categories")}
-            className={`rounded-lg px-3 py-1.5 font-medium transition ${
-              activeTab === "categories"
-                ? "bg-[#147354] text-white"
-                : "border border-[var(--line)] text-[var(--muted)] hover:bg-[var(--background)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            6 & 7. Category Mix (Expense & Revenue)
-          </button>
-          <button
-            onClick={() => setActiveTab("receivables_payables")}
-            className={`rounded-lg px-3 py-1.5 font-medium transition ${
-              activeTab === "receivables_payables"
-                ? "bg-[#147354] text-white"
-                : "border border-[var(--line)] text-[var(--muted)] hover:bg-[var(--background)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            9. Receivables vs Payables
-          </button>
-          <button
-            onClick={() => setActiveTab("runway_burn")}
-            className={`rounded-lg px-3 py-1.5 font-medium transition ${
-              activeTab === "runway_burn"
-                ? "bg-[#147354] text-white"
-                : "border border-[var(--line)] text-[var(--muted)] hover:bg-[var(--background)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            4, 5 & 8. Monthly Breakdown & Runway
-          </button>
+          {([
+            ["overview", "Operating activity"], ["cash_trend", "Cash forecast"], ["categories", "Category mix"],
+            ["receivables_payables", "Outstanding balances"], ["runway_burn", "Burn & runway"],
+          ] as const).map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={activeTab === id} onClick={() => { setActiveTab(id); if (id === "cash_trend") onRequestCashflow(); }}
+              className="rounded-lg border border-[var(--line)] px-3 py-2 font-medium text-[var(--muted)] hover:bg-[var(--background)] aria-pressed:border-transparent aria-pressed:bg-[#147354] aria-pressed:text-white">
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -202,7 +177,9 @@ export function DashboardCharts({
       )}
 
       {/* Tab 2: Daily Cash Balance & Historical vs Forecasted Cash Flow */}
-      {activeTab === "cash_trend" && (
+      {activeTab === "cash_trend" && cashflowData.length === 0 &&
+        <p role="status" className="card p-6 text-sm text-[var(--muted)]">No projection is available yet. Select Cash forecast to request the latest estimate.</p>}
+      {activeTab === "cash_trend" && cashflowData.length > 0 && (
         <div className="grid gap-6 xl:grid-cols-2">
           {/* Chart 3: Daily Cash Balance */}
           <div className="card soft-shadow p-5 sm:p-6">
@@ -258,94 +235,9 @@ export function DashboardCharts({
       {/* Tab 3: Category Breakdowns (Expense & Revenue) */}
       {activeTab === "categories" && (
         <div className="grid gap-6 xl:grid-cols-2">
-          {/* Chart 6: Expense Category Breakdown */}
-          <div className="card soft-shadow p-5 sm:p-6">
-            <div className="mb-4">
-              <h3 className="text-sm font-semibold text-[var(--foreground)]">6. Expense Category Breakdown</h3>
-              <p className="text-xs text-[var(--muted)]">Relative share of total business spending</p>
-            </div>
-            <div className="flex flex-col sm:flex-row items-center gap-6">
-              <div className="h-[200px] w-[200px] shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={expenseCategories.slice(0, 7)}
-                      dataKey="amount"
-                      nameKey="category"
-                      innerRadius={55}
-                      outerRadius={80}
-                      paddingAngle={3}
-                      stroke="none"
-                    >
-                      {expenseCategories.slice(0, 7).map((_, i) => (
-                        <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip formatter={(v) => fmtCurrency(Number(v))} contentStyle={tooltipStyle} />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-              <div className="flex-1 space-y-2 text-xs w-full">
-                {expenseCategories.slice(0, 5).map((item, i) => (
-                  <div key={item.category} className="flex items-center justify-between border-b border-[var(--line)] pb-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: CHART_COLORS[i % CHART_COLORS.length] }} />
-                      <span className="text-[var(--foreground)]">{item.category}</span>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-[var(--muted)]">{fmtCurrency(item.amount, true)}</span>
-                      <span className="font-semibold text-[var(--foreground)]">{item.share_pct.toFixed(1)}%</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
+          <CategoryBreakdown title="Expense categories" rows={expenseCategories} format={fmtCurrency} />
 
-          {/* Chart 7: Revenue Category Breakdown */}
-          <div className="card soft-shadow p-5 sm:p-6">
-            <div className="mb-4">
-              <h3 className="text-sm font-semibold text-[var(--foreground)]">7. Revenue Category Breakdown</h3>
-              <p className="text-xs text-[var(--muted)]">Breakdown of income sources</p>
-            </div>
-            <div className="flex flex-col sm:flex-row items-center gap-6">
-              <div className="h-[200px] w-[200px] shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={revenueCategories}
-                      dataKey="amount"
-                      nameKey="category"
-                      innerRadius={55}
-                      outerRadius={80}
-                      paddingAngle={3}
-                      stroke="none"
-                    >
-                      {revenueCategories.map((_, i) => (
-                        <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip formatter={(v) => fmtCurrency(Number(v))} contentStyle={tooltipStyle} />
-                  </PieChart>
-                </ResponsiveContainer>
-              </div>
-              <div className="flex-1 space-y-2 text-xs w-full">
-                {revenueCategories.slice(0, 5).map((item, i) => (
-                  <div key={item.category} className="flex items-center justify-between border-b border-[var(--line)] pb-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: CHART_COLORS[i % CHART_COLORS.length] }} />
-                      <span className="text-[var(--foreground)]">{item.category}</span>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-[var(--muted)]">{fmtCurrency(item.amount, true)}</span>
-                      <span className="font-semibold text-[var(--foreground)]">{item.share_pct.toFixed(1)}%</span>
-                    </div>
-                  </div>
-                ))}
-                {revenueCategories.length === 0 && <p className="text-[var(--muted)]">No completed revenue categories in this period.</p>}
-              </div>
-            </div>
-          </div>
+          <CategoryBreakdown title="Revenue categories" rows={revenueCategories} format={fmtCurrency} />
         </div>
       )}
 
@@ -427,7 +319,7 @@ export function DashboardCharts({
               <div className="text-xs">
                 <span className="text-[var(--muted)]">Runway: </span>
                 <span className="font-semibold text-[var(--foreground)]">
-                  {runwayDays !== null ? `${Math.round(runwayDays)} Days` : "Healthy / Zero Burn"}
+                  {runwayDays !== null ? `${Math.round(runwayDays)} Days` : "No trailing net burn"}
                 </span>
               </div>
             </div>
@@ -437,12 +329,7 @@ export function DashboardCharts({
                   <span className="text-[var(--muted)]">Average Monthly Burn</span>
                   <span className="font-bold text-[var(--foreground)]">{fmtCurrency(averageMonthlyBurn)}</span>
                 </div>
-                <div className="mt-2 h-3 w-full overflow-hidden rounded-full bg-[var(--line)]">
-                  <div
-                    className="h-full rounded-full bg-[#f85149]"
-                    style={{ width: `${Math.min(100, Math.max(10, (averageMonthlyBurn / (averageMonthlyBurn + 500000)) * 100))}%` }}
-                  />
-                </div>
+                <p className="mt-2 text-[11px] leading-5 text-[var(--muted)]">Trailing daily net spending expressed as a 30-day amount.</p>
               </div>
 
               <div className="rounded-xl border border-[var(--line)] bg-[var(--background)] p-4">

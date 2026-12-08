@@ -1312,10 +1312,16 @@ def overview(months: int = Query(6, ge=1, le=36),
         (row.amount - row.amount_paid for row in open_invoices if row.direction == "receivable"), Decimal("0"))
     payables = sum((t.amount for t in pending if t.kind == "expense"), Decimal("0")) + sum(
         (row.amount - row.amount_paid for row in open_invoices if row.direction == "payable"), Decimal("0"))
-    categories: dict[str, Decimal] = {}
+    category_totals: dict[str, dict[str, Decimal]] = {"income": {}, "expense": {}}
     for t in selected:
-        if t.kind == "expense":
-            categories[t.category] = categories.get(t.category, Decimal("0")) + t.amount
+        if t.kind in category_totals:
+            amounts = category_totals[t.kind]
+            amounts[t.category] = amounts.get(t.category, Decimal("0")) + t.amount
+
+    def category_shares(kind: str, total: Decimal) -> list[dict]:
+        return [{"category": name, "amount": float(amount), "share_pct": float(amount / total * 100) if total else 0}
+                for name, amount in sorted(category_totals[kind].items(), key=lambda item: (-item[1], item[0]))]
+
     prev = series[-2] if len(series) > 1 else None
     last = series[-1] if series else None
     growth = ((last["revenue"] / prev["revenue"] - 1) * 100) if prev and prev["revenue"] else 0
@@ -1342,7 +1348,7 @@ def overview(months: int = Query(6, ge=1, le=36),
                  "expense_to_revenue_pct": float(exp / rev * 100) if rev else 0, "accounts_receivable": float(receivables),
                  "accounts_payable": float(payables), "working_capital": float(cash + receivables - payables),
                  "average_monthly_burn": float(max(Decimal("0"), burn) * Decimal("30"))},
-        "monthly": series, "expense_categories": [{"category": k, "amount": float(v), "share_pct": float(v / exp * 100) if exp else 0} for k, v in sorted(categories.items(), key=lambda x: x[1], reverse=True)],
+        "monthly": series, "expense_categories": category_shares("expense", exp), "revenue_categories": category_shares("income", rev),
         "recent_transactions": [_serialize_transaction(t) for t in sorted(all_rows, key=lambda r: (r.date, r.id), reverse=True)[:8]],
         "upcoming_obligations": sorted(upcoming_items, key=lambda item: item["date"])[:8], "insights": _insights(db, business)}
 

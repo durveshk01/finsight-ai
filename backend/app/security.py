@@ -17,9 +17,12 @@ password_hash = PasswordHash.recommended()
 bearer = HTTPBearer(auto_error=False)
 
 
+def is_production() -> bool:
+    return os.getenv("APP_ENV", "development").lower() == "production" or os.getenv("RENDER", "").lower() == "true"
+
+
 def validate_security_settings() -> None:
-    production = os.getenv("APP_ENV", "development").lower() == "production" or os.getenv("RENDER", "").lower() == "true"
-    if production and (SECRET_KEY == "local-development-secret-change-before-deploy" or len(SECRET_KEY.encode()) < 32):
+    if is_production() and (SECRET_KEY in {"local-development-secret-change-before-deploy", "replace-with-a-long-random-secret-before-deploy"} or len(SECRET_KEY.encode()) < 32):
         raise RuntimeError("Production requires a private JWT_SECRET of at least 32 bytes")
 
 

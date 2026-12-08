@@ -13,7 +13,7 @@ import {
 
 interface LandingPageProps {
   onLaunchApp: () => void;
-  onExploreDemo: () => void;
+  onExploreDemo?: () => void;
   onOpenLogin: () => void;
 }
 
@@ -30,7 +30,7 @@ const sampleForecastData = [
 const faqs = [
   {
     q: "How does FinSight AI protect our company's financial data?",
-    a: "We enforce strict business-level tenant isolation, Argon2 password hashing, short-lived signed JWT session tokens, and end-to-end HTTPS encryption. Your financial numbers are never used to train external public models."
+    a: "The API checks workspace membership, hashes passwords with Argon2, and issues expiring session tokens. Hosted connections should use HTTPS. The forecasting models run on the API server or on your Android device."
   },
   {
     q: "What makes FinSight's forecasting different from traditional tools?",
@@ -38,11 +38,11 @@ const faqs = [
   },
   {
     q: "How does device-powered local computing work?",
-    a: "FinSight performs calculations such as transaction aggregations, KPI analytics, category mixes, scenario simulations, and duplicate detection directly on your device. Only confirmed records and model training tasks coordinate with Render, giving you sub-millisecond responsiveness."
+    a: "On Android, balances, projections, and scenarios use the records saved in your workspace. The web app requests analytics and forecasts from its configured API."
   },
   {
     q: "Can I record transactions and view reports while offline?",
-    a: "Yes. The Android mobile application and web app support local-first drafting. When your internet connection is restored, pending drafts synchronize automatically with conflict resolution and idempotency protection."
+    a: "The Android app can save records and generate reports offline. Cloud workspaces retry pending changes when the app is active and connected. Device-only workspaces stay on the device. The web workspace requires an API connection."
   },
   {
     q: "Can I import statements from existing banks and accounting software?",
@@ -68,12 +68,11 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
       {/* Top Banner */}
       <div className="border-b border-[#30363d] bg-[#161b22]/70 px-4 py-2 text-center text-xs text-[#8b949e] backdrop-blur">
         <span className="inline-flex items-center gap-1.5 font-medium text-[#58a6ff]">
-          <Sparkles size={13} /> FinSight AI 2.0 with Device-Powered Intelligence & Cloud Sync is now live
+          <Sparkles size={13} /> Cash-flow planning on the web and offline-first Android workspaces
         </span>
-        <span className="mx-2 hidden sm:inline">·</span>
-        <button onClick={onExploreDemo} className="font-semibold text-white underline hover:text-[#58a6ff]">
-          Explore Interactive Demo &rarr;
-        </button>
+        {onExploreDemo && <><span className="mx-2 hidden sm:inline">·</span>
+          <button onClick={onExploreDemo} className="font-semibold text-white underline hover:text-[#58a6ff]">Explore demo workspace &rarr;</button>
+        </>}
       </div>
 
       {/* Navigation */}
@@ -145,13 +144,13 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
                 Start free workspace
                 <ArrowRight size={16} />
               </button>
-              <button
+              {onExploreDemo && <button
                 onClick={onExploreDemo}
                 className="inline-flex h-12 items-center gap-2 rounded-xl border border-[#30363d] bg-[#161b22] px-6 text-sm font-semibold text-[#c9d1d9] transition hover:border-[#8b949e] hover:bg-[#21262d] hover:text-white"
               >
                 <Play size={15} className="text-[#3fb950]" />
                 Explore live demo workspace
-              </button>
+              </button>}
             </div>
 
             <div className="mt-8 flex items-center justify-center gap-6 text-xs text-[#8b949e]">
@@ -570,7 +569,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
 
             <div className="rounded-xl border border-[#30363d] bg-[#161b22] p-5 text-center">
               <Activity size={24} className="mx-auto text-[#d29922]" />
-              <div className="mt-3 text-sm font-bold text-white">Tamper-Evident Audit</div>
+              <div className="mt-3 text-sm font-bold text-white">Workspace audit log</div>
               <p className="mt-1 text-xs text-[#8b949e]">Every financial creation, update, and deletion is recorded in persistent audit logs.</p>
             </div>
           </div>
@@ -583,10 +582,10 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
           <div className="mx-auto max-w-2xl text-center">
             <span className="text-xs font-semibold uppercase tracking-widest text-[#3fb950]">Predictable Plans</span>
             <h2 className="mt-2 text-3xl font-bold tracking-tight text-white sm:text-4xl">
-              Transparent Pricing for Growing Businesses
+              Illustrative workspace plans
             </h2>
             <p className="mt-4 text-sm text-[#8b949e]">
-              Start free with the demo workspace or upgrade for multi-seat teams and high-frequency ML forecasts.
+              These are illustrative plans, not offers for sale. This deployment has no billing, trial enrollment, or sales checkout. All workspace buttons open the existing app.
             </p>
           </div>
 
@@ -635,7 +634,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
                 onClick={onLaunchApp}
                 className="mt-8 w-full rounded-xl bg-[#238636] py-2.5 text-xs font-semibold text-white shadow-md shadow-[#238636]/25 transition hover:bg-[#2ea043]"
               >
-                Start 14-Day Free Trial
+                Open workspace
               </button>
             </div>
 
@@ -657,7 +656,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
                 onClick={onLaunchApp}
                 className="mt-8 w-full rounded-xl border border-[#30363d] bg-[#161b22] py-2.5 text-xs font-semibold text-white transition hover:bg-[#21262d]"
               >
-                Contact Sales
+                Open workspace
               </button>
             </div>
           </div>
@@ -678,6 +677,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
             {faqs.map((faq, idx) => (
               <div key={idx} className="rounded-xl border border-[#30363d] bg-[#161b22] overflow-hidden">
                 <button
+                  aria-expanded={activeFaq === idx}
                   onClick={() => setActiveFaq(activeFaq === idx ? null : idx)}
                   className="flex w-full items-center justify-between p-5 text-left text-sm font-semibold text-white transition hover:text-[#58a6ff]"
                 >
@@ -703,7 +703,7 @@ export function LandingPage({ onLaunchApp, onExploreDemo, onOpenLogin }: Landing
         <div className="mx-auto max-w-7xl px-4 text-center sm:px-6 lg:px-8">
           <h2 className="text-3xl font-bold text-white sm:text-4xl">Transform Your Financial Intelligence Today</h2>
           <p className="mx-auto mt-4 max-w-xl text-sm text-[#8b949e]">
-            Join thousands of businesses managing runway, cash flow, and forecast scenarios with FinSight AI.
+            Record your first transaction, review your cash position, and compare a forecast with your own assumptions.
           </p>
           <div className="mt-8 flex justify-center gap-4">
             <button

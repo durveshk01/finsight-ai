@@ -213,9 +213,10 @@ def test_concurrent_retries_use_unique_monotonic_sequences_on_a_migrated_databas
         engine.dispose()
 
 
-def test_production_startup_rejects_the_development_signing_secret(monkeypatch):
+@pytest.mark.parametrize("example_secret", ["local-development-secret-change-before-deploy", "replace-with-a-long-random-secret-before-deploy"])
+def test_production_startup_rejects_the_development_signing_secret(monkeypatch, example_secret):
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setattr("app.security.SECRET_KEY", "local-development-secret-change-before-deploy")
+    monkeypatch.setattr("app.security.SECRET_KEY", example_secret)
     with pytest.raises(RuntimeError, match="private JWT_SECRET"):
         with TestClient(app):
             pass
